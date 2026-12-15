@@ -10,6 +10,12 @@
 
 AgentPocket 通过 NetBird 连接你的 Mac 或 Linux 服务器。离开电脑后，你可以在手机上看终端输出、补一句要求，再回到原来的终端继续工作。
 
+<p align="center">
+  <img src="assets/agentpocket-sketch.jpg" width="760" alt="AgentPocket 手绘示意图，左侧工作台列出 Claude Code 和 Codex 会话，右侧在原来的 Codex 终端里追加夜间模式测试。" />
+  <br />
+  <em>从工作台点进原来的会话，补一句「再测一下夜间模式」。图中使用示例数据。</em>
+</p>
+
 同一台主机上的 **Herdr 和 Rex 共用一个网关，手机只需配对一次**。Herdr 支持远程会话、图片和已识别的授权点选。Rex 终端目前支持看输出、翻历史、发送单行文字和按键。
 
 [产品介绍与日常使用](docs/introduction.md) · [电脑端安装](docs/host.md) · [源码安装与故障排查](docs/install.md) · [架构说明](docs/architecture.md) · [参考项目对照](docs/comparison.md)

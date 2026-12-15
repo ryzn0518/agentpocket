@@ -10,6 +10,12 @@
 
 AgentPocket connects to your Mac or Linux server over NetBird. While you're away from your desk, you can read terminal output and send follow-up instructions. When you return, continue in the same terminal.
 
+<p align="center">
+  <img src="assets/agentpocket-sketch.jpg" width="760" alt="AgentPocket sketch showing Claude Code and Codex sessions on the left and a follow-up request to test dark mode in Codex on the right." />
+  <br />
+  <em>Pick a session and ask Codex to test dark mode, too. Illustrated with sample data.</em>
+</p>
+
 **Herdr and Rex share one gateway on each host, so you only need to pair once.** Herdr supports remote sessions, images, and touch controls for recognized approval prompts. With Rex, you can read terminal output, scroll through history, and send single-line messages and key presses.
 
 [Install the gateway](docs/host.en.md) · [Roadmap](#roadmap) · [Documentation](#documentation)
