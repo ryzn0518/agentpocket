@@ -1,0 +1,2 @@
+# Terminal captures retain their original padding and line endings.
+src/herdr/fixtures/*.txt -text whitespace=-blank-at-eol,-blank-at-eof,cr-at-eol

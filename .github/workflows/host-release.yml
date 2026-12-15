@@ -1,0 +1,79 @@
+name: Release AgentPocket host
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["host-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing host-v<package.json version> tag to publish"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - name: Test host and mobile
+        run: |
+          log="$RUNNER_TEMP/ccdriver-tests.log"
+          if pnpm test --reporter=default --reporter=github-actions >"$log" 2>&1; then
+            cat "$log"
+          else
+            cat "$log"
+            details=$(tail -30 "$log")
+            details=${details//%/%25}
+            details=${details//$'\r'/%0D}
+            details=${details//$'\n'/%0A}
+            printf '::error title=Host test output::%s\n' "$details"
+            exit 1
+          fi
+      - run: pnpm format:check
+      - run: bash -n install.sh
+      - run: bash -n install/ios.sh
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/host-v') || github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Verify release version
+        run: |
+          version=$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')
+          test "$RELEASE_TAG" = "host-v$version"
+      - run: node install.mjs build
+      - name: Publish verified installer and gateway
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" --verify-tag --latest \
+            --title "AgentPocket host ${RELEASE_TAG#host-v}" \
+            --notes 'macOS and Linux gateway for Herdr and Rex (experimental). Pair once by QR code. Build the mobile app from source. 电脑端网关支持 Herdr 和 Rex（实验功能），共用一个配对码。手机端需自行构建。' \
+            dist/install.sh dist/ccdriver-host.tar.gz dist/SHA256SUMS

@@ -1,0 +1,134 @@
+import { highlightRows } from "./terminalHighlight.ts";
+import type { TerminalBand } from "../appearance.ts";
+import { screenRuns, type Screen } from "../herdr/screen.ts";
+import type { AnsiSegment } from "../vendor/collie/ansi.ts";
+import { splitLines, lineText } from "../vendor/collie/blocks.ts";
+import { readRule, readTable } from "./terminalStructure.ts";
+import { fileReferences } from "../herdr/files.ts";
+import { isImagePath } from "../herdr/images.ts";
+import { readCard } from "./readingStructure.ts";
+
+const frame = /^\s*([╭┌└╰├┏┗┣╔╚╠])([─━═])\2+([╮┐┘╯┤┓┛┫╗╝╣])$/u;
+export function terminalLines(text: Screen, columns: number | null) {
+  const lines = splitLines(screenRuns(text));
+  while (lines.length && !lineText(lines.at(-1)!).trim()) lines.pop();
+  if (columns === null) return lines;
+  return lines.map((line) => {
+    const segments: AnsiSegment[] = [...line.segments];
+    while (segments.length && !segments.at(-1)!.text.trimEnd()) segments.pop();
+    if (segments.length) {
+      const last = segments.at(-1)!;
+      segments[segments.length - 1] = { ...last, text: last.text.trimEnd() };
+    }
+    const value = segments.map((s) => s.text).join("");
+    const match = value.length > columns && frame.exec(value);
+    if (match) {
+      return {
+        segments: [
+          {
+            ...segments.find((s) => s.text.trim())!,
+            text:
+              match[1]! +
+              match[2]!.repeat(Math.max(1, columns - 2)) +
+              match[3]!,
+          },
+        ],
+      };
+    }
+    return { segments };
+  });
+}
+
+type TerminalBlock =
+  | { kind: "image"; path: string; preview: boolean }
+  | { kind: "text"; segments: AnsiSegment[]; band?: TerminalBand }
+  | NonNullable<ReturnType<typeof readRule>>
+  | NonNullable<ReturnType<typeof readTable>>
+  | NonNullable<ReturnType<typeof readCard>>;
+
+// Keep selectable native paragraphs bounded even for very wide 1,000-line
+// captures. Plain text needs no individual React view per row or newline.
+export function terminalBlocks(
+  text: Screen,
+  columns: number | null,
+  showImages = false,
+) {
+  const blocks: TerminalBlock[] = [];
+  let paragraph: AnsiSegment[] = [];
+  const append = (segment: AnsiSegment) => {
+    const last = paragraph.at(-1);
+    if (
+      last &&
+      last.fg === segment.fg &&
+      last.bg === segment.bg &&
+      Boolean(last.bold) === Boolean(segment.bold) &&
+      Boolean(last.italic) === Boolean(segment.italic) &&
+      Boolean(last.dim) === Boolean(segment.dim) &&
+      Boolean(last.underline) === Boolean(segment.underline) &&
+      Boolean(last.strike) === Boolean(segment.strike) &&
+      Boolean(last.inverse) === Boolean(segment.inverse) &&
+      last.muted === segment.muted
+    ) {
+      last.text += segment.text;
+    } else paragraph.push({ ...segment });
+  };
+  const lines = terminalLines(text, columns);
+  const values = lines.map(lineText);
+  const rows = highlightRows(lines, values);
+  // Anchor each picture to its last mention, never to the live prompt.
+  // Scan backwards so prepending history cannot displace a newer preview.
+  const pictures: { row: number; path: string }[] = [];
+  if (showImages && columns !== null) {
+    for (let i = lines.length - 1; i >= 0 && pictures.length < 4; i--) {
+      if (!/\.(png|jpe?g|webp|gif)\b/i.test(values[i]!)) continue;
+      for (const path of fileReferences(lines[i]!.segments).reverse()) {
+        if (!isImagePath(path) || pictures.some((p) => p.path === path))
+          continue;
+        pictures.push({ row: i, path });
+        if (pictures.length === 4) break;
+      }
+    }
+  }
+  function insertPictures(through: number) {
+    while (pictures.length && pictures.at(-1)!.row <= through) {
+      const { path } = pictures.pop()!;
+      blocks.push({ kind: "image", path, preview: pictures.length === 0 });
+    }
+  }
+  let count = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (columns !== null) {
+      const block =
+        readCard(rows, values, i) ??
+        readTable(lines, values, i) ??
+        readRule(lines[i]!, values[i]!);
+      if (block) {
+        blocks.push(block);
+        if (block.kind === "table" || block.kind === "card") i = block.end - 1;
+        insertPictures(i);
+        count = 0;
+        continue;
+      }
+    }
+    const line = rows[i]!;
+    const previous = blocks.at(-1);
+    if (
+      !count ||
+      count >= 48 ||
+      previous?.kind !== "text" ||
+      previous.band !== line.band
+    ) {
+      paragraph = [];
+      blocks.push({ kind: "text", segments: paragraph, band: line.band });
+      count = 0;
+    } else append({ text: "\n", style: {}, muted: false });
+    count++;
+    for (const segment of line.segments) append(segment);
+    insertPictures(i);
+  }
+  return blocks;
+}
+
+export function scaledFont(size: number, scale: number) {
+  return Math.min(22, Math.max(10, Math.round(size * scale)));
+}

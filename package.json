@@ -1,0 +1,58 @@
+{
+  "name": "agentpocket",
+  "version": "0.1.2",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "expo start",
+    "ios:generate": "EXPO_USE_PRECOMPILED_MODULES=0 expo prebuild --platform ios",
+    "ios:install": "bash install/ios.sh",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "gateway": "node --experimental-transform-types scripts/herdr-gateway.ts",
+    "host": "node scripts/run-host.ts",
+    "host:build": "node scripts/build-host.ts"
+  },
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "3.1.1",
+    "effect": "4.1.2",
+    "expo": "58.0.14",
+    "expo-build-properties": "58.0.11",
+    "expo-camera": "58.0.15",
+    "expo-clipboard": "58.0.3",
+    "expo-crypto": "58.0.7",
+    "expo-document-picker": "~58.0.4",
+    "expo-file-system": "~58.0.9",
+    "expo-image-picker": "~58.0.10",
+    "expo-network": "58.0.3",
+    "expo-secure-store": "58.0.2",
+    "expo-sharing": "~58.0.24",
+    "react": "19.3.0",
+    "react-native": "0.88.0",
+    "react-native-safe-area-context": "5.10.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.4",
+    "@types/qrcode": "1.5.5",
+    "@types/react": "19.3.0",
+    "babel-preset-expo": "58.0.17",
+    "esbuild": "0.28.2",
+    "prettier": "3.8.3",
+    "qrcode": "1.5.4",
+    "typescript": "6.0.3",
+    "vitest": "5.0.5"
+  },
+  "pnpm": {
+    "overrides": {
+      "expo-modules-core": "58.0.22",
+      "expo-modules-jsi": "58.0.15"
+    }
+  },
+  "packageManager": "pnpm@10.12.1"
+}
