@@ -18,6 +18,9 @@ import type { PromptModel, PromptOption } from "../prompt-model.ts";
 import { isBlank, lastNonBlankIndex, lineText, regionSignature, rstrip, skipBlanksUp } from "./markers.ts";
 
 export interface ApprovalRegion {
+    // AgentPocket: expose the verified display rows without adding any
+    // persistent shortcut to Collie's immediate one-shot actions.
+    middleRows: { digit: string; label: string; shortcut: string | null }[];
     model: PromptModel;
     startLine: number;
 }
@@ -58,13 +61,20 @@ const HEADER_REACH = 40;
  *     exec card. `y` is the key probed on the exec card's Yes row, and Escape is what the footer
  *     and the reject row both print, and what the adapter's unread-dialog card sent here anyway.
  */
-type ApprovalKind = "exec" | "patch";
+type ApprovalKind = "exec" | "patch" | "input";
+
+export const inputQuestion = "Would you like to send input to the existing terminal?";
 
 const HEADERS: {
     kind: ApprovalKind;
     header: RegExp;
     question: string;
 }[] = [
+    {
+        kind: "input",
+        header: /^\s*Would you like to send input to the existing terminal\?$/,
+        question: inputQuestion,
+    },
     {
         kind: "exec",
         header: /^\s*Would you like to run the following command\?$/,
@@ -171,6 +181,13 @@ export function detectApprovalRegion(lines: StyledLine[]): ApprovalRegion | null
     }
     if (headerRow < 0 || kind === undefined)
         return null;
+    if (kind.kind === "input") {
+        // Only accept the complete, two-choice existing-terminal widget.
+        // Match the printed y / esc shortcuts, never the selected row.
+        if (n !== 2 || yes.label !== "Yes, proceed (y)" ||
+            no.label !== "No, and tell Codex what to do differently (esc)")
+            return null;
+    }
     let options: PromptOption[];
     if (kind.kind === "exec") {
         options = [
@@ -194,6 +211,9 @@ export function detectApprovalRegion(lines: StyledLine[]): ApprovalRegion | null
         // Persistent rows sit between Yes and the reject. Replacing from the first option
         // swallowed them (they are never buttons). The block starts at the reject so they
         // stay in the raw mirror with the header, Reason, and `$ command`.
+        middleRows: ordered.slice(1, -1).map(({ digit, label }) => ({
+            digit, label: buttonLabel(label), shortcut: shortcutOf(label),
+        })),
         startLine: no.row,
         model: {
             question: kind.question,

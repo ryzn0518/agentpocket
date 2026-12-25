@@ -8,6 +8,7 @@ import {
   View,
   type TextStyle,
 } from "react-native";
+import { BoardIcon } from "./BoardIcon.tsx";
 import * as Clipboard from "expo-clipboard";
 import type { TerminalPalette } from "../appearance.ts";
 import { terminalPaint } from "../appearance.ts";
@@ -28,6 +29,7 @@ export function OutputCard({
   fontSize: number;
   onExplore(): void;
 }) {
+  const [wrap, setWrap] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
   const [copying, setCopying] = useState(false);
@@ -59,7 +61,7 @@ export function OutputCard({
   const link = { color: palette.accent };
   const codeStyle: TextStyle = {
     color: palette.foreground,
-    fontSize,
+    fontSize: Math.max(10, fontSize - 1),
     lineHeight: Math.ceil(fontSize * 1.4),
   };
   const content = (
@@ -96,19 +98,28 @@ export function OutputCard({
           { backgroundColor: palette.heading, borderColor: palette.grid },
         ]}
       >
-        <View style={styles.title}>
-          <Text style={[styles.caption, { color: palette.muted }]}>
-            {card.category === "tool"
-              ? "工具"
-              : card.category === "diff"
-                ? "变更"
-                : "代码"}{" "}
-            · {card.lines} 行
-          </Text>
-          <Text numberOfLines={2} style={[styles.name, ink]}>
-            {card.title}
-          </Text>
-        </View>
+        <BoardIcon
+          name={card.category === "tool" ? "terminal" : "code"}
+          color={palette.muted}
+          size={17}
+        />
+        <Text numberOfLines={1} style={[styles.name, ink]}>
+          {card.title}
+        </Text>
+        <Text style={[styles.caption, { color: palette.muted }]}>
+          {card.lines} 行
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={wrap ? "按原行横向滚动" : "让长行自动换行"}
+          onPress={() => {
+            onExplore();
+            setWrap(!wrap);
+          }}
+          style={styles.button}
+        >
+          <Text style={[styles.action, link]}>{wrap ? "横滑" : "换行"}</Text>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`复制${card.title}完整内容`}
@@ -127,14 +138,16 @@ export function OutputCard({
           </Text>
         </Pressable>
       </View>
-      {card.category === "tool" ? (
+
+      {wrap ? (
         <View style={styles.body}>{content}</View>
       ) : (
         <ScrollView
           horizontal
+          style={styles.scroll}
           alwaysBounceHorizontal={false}
           pinchGestureEnabled={false}
-          contentContainerStyle={styles.body}
+          contentContainerStyle={styles.scrollBody}
         >
           {content}
         </ScrollView>
@@ -160,31 +173,32 @@ export function OutputCard({
 const styles = StyleSheet.create({
   card: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 10,
+    borderRadius: 14,
     overflow: "hidden",
-    marginHorizontal: 10,
-    marginVertical: 6,
+    marginHorizontal: 14,
+    marginVertical: 10,
   },
   heading: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 5,
     paddingLeft: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { flex: 1, paddingVertical: 8, gap: 3 },
-  caption: { fontSize: 10, fontWeight: "600" },
-  name: { fontSize: 12, fontWeight: "600" },
+  scroll: { flexGrow: 0, marginHorizontal: 12 },
+  scrollBody: { paddingVertical: 12 },
+  caption: { fontSize: 12, marginRight: "auto" },
+  name: { fontSize: 13, fontWeight: "600", flexShrink: 1 },
   button: {
-    minWidth: 58,
+    minWidth: 46,
     minHeight: 44,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
   },
   action: { fontSize: 12, fontWeight: "600" },
-  body: { padding: 10 },
-  expand: { alignSelf: "flex-start" },
+  body: { padding: 12 },
+  expand: { alignSelf: "center" },
   code: {
     fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
     includeFontPadding: false,

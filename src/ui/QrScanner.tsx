@@ -8,7 +8,7 @@ import {
   Text,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { BackSwipeArea } from "./BackSwipeArea.tsx";
 import { themedStyles } from "./AppTheme.tsx";
 
 export function QrScanner({
@@ -26,7 +26,11 @@ export function QrScanner({
     : "相机权限已关闭，请在系统设置中允许 AgentPocket 使用相机。";
   return (
     <Modal animationType="slide" onRequestClose={onClose} transparent visible>
-      <SafeAreaView edges={["top", "bottom"]} style={styles.overlay}>
+      <BackSwipeArea
+        onBack={onClose}
+        edges={["top", "bottom"]}
+        style={styles.overlay}
+      >
         <View style={styles.sheet}>
           <View style={styles.heading}>
             <Text style={styles.title}>扫描电脑二维码</Text>
@@ -90,7 +94,7 @@ export function QrScanner({
             二维码只包含现有连接配置。扫描后仍需确认并保存，令牌会继续保存在设备钥匙串。
           </Text>
         </View>
-      </SafeAreaView>
+      </BackSwipeArea>
     </Modal>
   );
 }

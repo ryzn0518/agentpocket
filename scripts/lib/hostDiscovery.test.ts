@@ -2,7 +2,12 @@ import * as FS from "node:fs/promises";
 import * as Path from "node:path";
 import * as Net from "node:net";
 import { expect, it } from "vitest";
-import { HostDiscovery, effectiveConfig, freePort } from "./hostDiscovery.ts";
+import {
+  HostDiscovery,
+  effectiveConfig,
+  freePort,
+  listenerStillBound,
+} from "./hostDiscovery.ts";
 import {
   hostPaths,
   writePrivate,
@@ -163,6 +168,43 @@ it("asks only when multiple Core environments make discovery ambiguous", async (
   await expect(planSetup(f.environment, {}, f.discovery)).rejects.toThrow(
     "NetBird",
   );
+});
+it("keeps only the existing verified listener during a management outage", async () => {
+  await using f = await fixture();
+  const config: HostConfig = {
+    format: 1,
+    profile: "work",
+    bind: f.state.address,
+    port: 8787,
+    tokenFile: "test-token",
+    node: process.execPath,
+    runtime: f.environment.runtime,
+    version: "0.1.0",
+    bindMode: "auto",
+    netbirdProfile: f.state.profile,
+    netbirdCLI: f.executable,
+  };
+  const interfaces = { tun: [{ address: config.bind, internal: false }] };
+  const check = () => listenerStillBound(config, f.discovery, interfaces);
+  expect(await check()).toBe(true);
+  f.state.management = "Disconnected";
+  await expect(effectiveConfig(config, f.discovery)).rejects.toThrow("NetBird");
+  expect(await check()).toBe(true);
+  expect(await listenerStillBound(config, f.discovery, {})).toBe(false);
+  expect(
+    await listenerStillBound(
+      { ...config, netbirdProfile: undefined },
+      f.discovery,
+      interfaces,
+    ),
+  ).toBe(false);
+  f.state.profile = "other";
+  expect(await check()).toBe(false);
+  f.state.profile = "work";
+  f.state.address = "100.80.10.22";
+  expect(await check()).toBe(false);
+  f.state.management = "Connected";
+  expect(await check()).toBe(false);
 });
 it("selects a free port without stopping or modifying an existing listener", async () => {
   const server = Net.createServer();

@@ -1,3 +1,4 @@
+import { SwipeModal } from "./BackSwipeArea.tsx";
 import { sessionCapabilities } from "../herdr/presentation.ts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -5,7 +6,6 @@ import {
   AppState,
   Image,
   Keyboard,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -369,7 +369,7 @@ function AttachmentTray({
           {error}
         </Text>
       )}
-      <Modal
+      <SwipeModal
         transparent
         visible={pickerOpen}
         animationType="slide"
@@ -422,7 +422,7 @@ function AttachmentTray({
             </Pressable>
           </SafeAreaView>
         </SafeAreaProvider>
-      </Modal>
+      </SwipeModal>
     </>
   );
 }

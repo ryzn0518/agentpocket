@@ -3,7 +3,12 @@ import { parseAnsi } from "../vendor/collie/ansi.ts";
 import { fileReferences } from "../herdr/files.ts";
 import { readSessionStatus } from "./sessionStatus.ts";
 import { readInteractionMenu } from "../herdr/interactionMenu.ts";
-import { terminalLines, terminalBlocks, scaledFont } from "./terminalText.ts";
+import {
+  messageText,
+  terminalLines,
+  terminalBlocks,
+  scaledFont,
+} from "./terminalText.ts";
 import { tableColumnWidths } from "./terminalStructure.ts";
 
 const terminalParagraphs = (text: string, columns: number | null) =>
@@ -286,4 +291,73 @@ it("keeps images out of code blocks and does not fetch web URLs or reattach old 
     { kind: "image", path: "four.png", preview: true },
     { kind: "text" },
   ]);
+});
+
+it("only bubbles clear individual conversation turns", () => {
+  for (const prefix of ["› ", "❯ "])
+    expect(messageText(parseAnsi(prefix + "看看最近的改动"))).toBe(
+      "看看最近的改动",
+    );
+  for (const line of [
+    "> quoted",
+    "› 1. Yes",
+    "❯ 2) test",
+    "› pick\n› pick",
+    "$ echo hi",
+  ])
+    expect(messageText(parseAnsi(line))).toBeNull();
+});
+
+it("keeps every row of a permission request even when it contains a long diff", () => {
+  const text = [
+    "Would you like to make the following edits?",
+    "Reason: keep every line visible",
+    "```diff",
+    ...Array.from({ length: 75 }, (_, i) => "+ add value " + i),
+    "```",
+    "Destination: /project/test.ts",
+    "› 1. Yes, proceed (y)",
+    "  2. Yes, and don't ask again for these files (a)",
+    "  3. No, and tell Codex what to do differently (esc)",
+  ].join("\n");
+  const blocks = terminalBlocks(text, 24, false, true);
+  const output = blocks
+    .map((block) => {
+      if (block.kind !== "text") throw new Error("Expected complete text");
+      return block.segments.map((s) => s.text).join("");
+    })
+    .join("\n");
+  expect(output).toBe(text);
+});
+
+it("compacts only redundant blank lines in conversations, never permissions or the terminal mirror", () => {
+  const raw = "Working…\n\n\n\nStill working";
+  const content = (width: number | null, permission: boolean, chat: boolean) =>
+    terminalBlocks(raw, width, false, permission, chat)
+      .map((b) =>
+        b.kind === "text" ? b.segments.map((r) => r.text).join("") : "",
+      )
+      .join("\n");
+  expect(content(36, false, true)).toBe("Working…\n\nStill working");
+  expect(content(36, true, true)).toBe(raw);
+  expect(content(36, false, false)).toBe(raw);
+  expect(content(null, false, true)).toBe(raw);
+  expect(
+    terminalBlocks("~~~sh\na\n\n\nb\n~~~", 36, false, false, true)[0],
+  ).toMatchObject({ copy: "a\n\n\nb" });
+});
+
+it("uses native margins around tools without merging separate prompts", () => {
+  const blocks = terminalBlocks(
+    "› first\n\n› second\n\nBefore\n\n• Ran ls\n  └ files\n\nAfter",
+    34,
+    false,
+    false,
+    true,
+  );
+  expect(
+    blocks.map((b) =>
+      b.kind === "text" ? b.segments.map((s) => s.text).join("") : b.kind,
+    ),
+  ).toEqual(["› first", "› second", "Before", "card", "After"]);
 });

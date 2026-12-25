@@ -10,7 +10,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import type { HerdrController } from "../herdr/controller.ts";
 import type { SessionFile, SessionFiles } from "../herdr/files.ts";
 import {
@@ -21,6 +21,7 @@ import {
 } from "../herdr/images.ts";
 import { shareSessionImage } from "../native/sessionFiles.ts";
 import { themedStyles } from "./AppTheme.tsx";
+import { BackSwipeArea } from "./BackSwipeArea.tsx";
 
 function ImageModal({
   onClose,
@@ -56,6 +57,7 @@ export function SessionFilesSheet({
   const [failedImage, setFailedImage] = useState(false);
   const [decoded, setDecoded] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [fromList, setFromList] = useState(false);
   const request = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const sharingLock = useRef(false);
@@ -71,6 +73,7 @@ export function SessionFilesSheet({
       version === generation.current && !cancellation.signal.aborted;
     retryFile.current = file;
     setBusy(true);
+    if (!file) setFromList(false);
     setError(null);
     setImage(null);
     setFailedImage(false);
@@ -163,18 +166,31 @@ export function SessionFilesSheet({
     />
   );
   const files = listing?.files.filter((f) => isImagePath(f.path)) ?? [];
+  const showList = () => {
+    setFromList(false);
+    setZoom(1);
+    if (!listing) void load();
+    else {
+      request.current?.abort();
+      setBusy(false);
+      setImage(null);
+      setError(null);
+    }
+  };
+  const goBack = () => {
+    if (sharingLock.current) return;
+    if (fromList && (image || busy)) showList();
+    else onClose();
+  };
   return (
-    <ImageModal onClose={onClose}>
-      <SafeAreaView style={styles.page}>
+    <ImageModal onClose={goBack}>
+      <BackSwipeArea
+        style={styles.page}
+        onBack={sharing || zoom > 1 ? undefined : goBack}
+      >
         <View style={styles.heading}>
           {image
-            ? action("‹ 图片列表", () => {
-                if (!listing) void load();
-                else {
-                  setImage(null);
-                  setError(null);
-                }
-              })
+            ? action("‹ 图片列表", showList, sharing)
             : action("刷新", () => void load(), busy)}
           <Text
             accessibilityRole="header"
@@ -208,7 +224,7 @@ export function SessionFilesSheet({
             <Text accessibilityLiveRegion="polite" style={styles.detail}>
               正在读取图片…
             </Text>
-            {action("取消", onClose)}
+            {action("取消", goBack)}
           </View>
         ) : image ? (
           <>
@@ -224,6 +240,9 @@ export function SessionFilesSheet({
                 style={styles.canvas}
                 minimumZoomScale={1}
                 maximumZoomScale={5}
+                onScroll={({ nativeEvent }) =>
+                  setZoom(nativeEvent.zoomScale ?? 1)
+                }
                 centerContent
                 contentContainerStyle={styles.center}
               >
@@ -259,7 +278,10 @@ export function SessionFilesSheet({
                 key={file.id}
                 accessibilityRole="button"
                 accessibilityLabel={`查看图片 ${file.name}`}
-                onPress={() => void load(file)}
+                onPress={() => {
+                  setFromList(true);
+                  void load(file);
+                }}
                 style={({ pressed }) => [
                   styles.file,
                   pressed && styles.pressed,
@@ -284,7 +306,7 @@ export function SessionFilesSheet({
             )}
           </ScrollView>
         )}
-      </SafeAreaView>
+      </BackSwipeArea>
     </ImageModal>
   );
 }

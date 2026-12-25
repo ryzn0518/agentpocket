@@ -1,6 +1,6 @@
+import { SwipeModal } from "./BackSwipeArea.tsx";
 import { useState } from "react";
 import {
-  Modal,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -51,7 +51,12 @@ export function SessionAppearanceSheet({
     onChange({ preset: "default" });
   };
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <SwipeModal
+      visible
+      transparent
+      animationType="slide"
+      onRequestClose={onClose}
+    >
       <KeyboardAvoidingView
         style={styles.overlay}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -191,7 +196,7 @@ export function SessionAppearanceSheet({
           </ScrollView>
         </SafeAreaView>
       </KeyboardAvoidingView>
-    </Modal>
+    </SwipeModal>
   );
 }
 const useStyles = themedStyles((colors) =>

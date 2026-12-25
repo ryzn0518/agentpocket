@@ -1,3 +1,10 @@
+import {
+  frameLines,
+  screenReceiver,
+  previewRequest,
+  previewReply,
+  type Screen,
+} from "./screenStream.ts";
 import * as Schema from "effect/Schema";
 import {
   HerdrOutput,
@@ -28,6 +35,13 @@ const decodeError = Schema.decodeUnknownSync(
   }),
 );
 const decodeSnapshot = Schema.decodeUnknownSync(HerdrSnapshot);
+const decodeHealth = Schema.decodeUnknownSync(
+  Schema.Struct({
+    service: Schema.Literal("ccdriver-host"),
+    protocol: Schema.Literal("t3-herdr-v1"),
+    gateway_id: Schema.String,
+  }),
+);
 const decodeOutput = Schema.decodeUnknownSync(HerdrOutput);
 const decodeReceipt = Schema.decodeUnknownSync(HerdrPromptReceipt);
 
@@ -80,6 +94,7 @@ export type HerdrFetch = (
   ok: boolean;
   status: number;
   url: string;
+  body?: ReadableStream<Uint8Array> | null;
   json(): Promise<unknown>;
 }>;
 
@@ -149,6 +164,81 @@ export class HerdrClient {
   }
   agents(signal: AbortSignal) {
     return this.request("/api/herdr/agents", decodeSnapshot, signal);
+  }
+  health(signal: AbortSignal) {
+    return this.request(
+      "/api/herdr/health",
+      decodeHealth,
+      signal,
+      undefined,
+      6000,
+    );
+  }
+  previews(body: typeof previewRequest.Type, signal: AbortSignal) {
+    return this.request(
+      "/api/herdr/previews",
+      Schema.decodeUnknownSync(previewReply),
+      signal,
+      body,
+      12000,
+    );
+  }
+  async follow(
+    gateway: string,
+    agent: HerdrAgent,
+    signal: AbortSignal,
+    publish: (output: Screen) => void,
+  ) {
+    if (signal.aborted) return;
+    const request = new AbortController();
+    const abort = () => request.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    let timer = setTimeout(abort, 12000);
+    const receive = screenReceiver(gateway, agent, publish);
+    const parse = frameLines(receive);
+    const url =
+      this.connection.origin +
+      "/api/herdr/screen-stream?gateway_id=" +
+      encodeURIComponent(gateway) +
+      "&pane_id=" +
+      encodeURIComponent(agent.pane_id) +
+      "&terminal_id=" +
+      encodeURIComponent(agent.terminal_id);
+    try {
+      const response = await this.fetcher(url, {
+        method: "GET",
+        headers: {
+          Accept: "application/x-ndjson",
+          Authorization: "Bearer " + this.connection.token,
+        },
+        redirect: "error",
+        credentials: "omit",
+        signal: request.signal,
+      });
+      if (
+        !response.ok ||
+        !response.body ||
+        (response.url &&
+          new URL(response.url).origin !== this.connection.origin)
+      )
+        throw new Error("窗口订阅不可用。");
+      const reader = response.body.getReader();
+      try {
+        while (!request.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done || request.signal.aborted) break;
+          parse(value);
+          clearTimeout(timer);
+          timer = setTimeout(abort, 18000);
+        }
+      } finally {
+        void reader.cancel().catch(() => {});
+      }
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      abort();
+    }
   }
   events(cursor: string, signal: AbortSignal) {
     return this.request(

@@ -23,10 +23,10 @@ import {
   supportsSlashCommands,
 } from "./composer.ts";
 import type { SessionStatus } from "./sessionStatus.ts";
+import { BoardIcon } from "./BoardIcon.tsx";
 import { CommandSheet } from "./CommandSheet.tsx";
 
 const extraKeys: [HerdrKey, string][] = [
-  ["esc", "Esc"],
   ["up", "↑"],
   ["down", "↓"],
   ["left", "←"],
@@ -48,9 +48,11 @@ export function TerminalControls({
   supportsInput,
   ready,
   editing,
+  history = false,
   manualDialog,
   menuOpen = false,
   status = {},
+  switchSession,
   attachments,
   onDraft,
   onKey,
@@ -61,9 +63,15 @@ export function TerminalControls({
   supportsInput: boolean;
   ready: boolean;
   editing: boolean;
+  history?: boolean;
   manualDialog: boolean;
   menuOpen?: boolean;
   status?: SessionStatus;
+  switchSession?: {
+    disabled: boolean;
+    open(): void;
+    previous?: { title: string; open(): void };
+  };
   attachments?: {
     count: number;
     ready: boolean;
@@ -185,6 +193,7 @@ export function TerminalControls({
     disabled: boolean,
     press: () => void,
     primary = false,
+    sendIcon = false,
   ) => (
     <Pressable
       key={label}
@@ -196,13 +205,20 @@ export function TerminalControls({
       style={({ pressed }) => [
         styles.key,
         primary && styles.primary,
+        sendIcon && styles.sendTarget,
         disabled && styles.disabled,
         pressed && styles.pressed,
       ]}
     >
-      <Text style={[styles.keyText, primary && styles.primaryText]}>
-        {label}
-      </Text>
+      {sendIcon ? (
+        <View style={[styles.sendCircle, disabled && styles.inactive]}>
+          <BoardIcon name="send" size={22} color={colors.sessionDock} />
+        </View>
+      ) : (
+        <Text style={[styles.keyText, primary && styles.primaryText]}>
+          {label}
+        </Text>
+      )}
     </Pressable>
   );
   // A fast second tap on Send must not hit a newly exposed Enter key.
@@ -214,11 +230,13 @@ export function TerminalControls({
       : receipt
         ? `已发送 ${receipt.key}`
         : null;
-  const hint = action.terminal
-    ? "终端输入…"
-    : action.working
-      ? "工作中，先写草稿…"
-      : "发送消息…";
+  const hint = history
+    ? "写草稿…"
+    : action.terminal
+      ? "终端输入…"
+      : action.working
+        ? "先写草稿…"
+        : "发送消息…";
   return (
     <>
       {commandsOpen && !manualDialog && !menuOpen && (
@@ -270,6 +288,29 @@ export function TerminalControls({
           {feedback}
         </Text>
       ) : null}
+      {expanded &&
+        supportsSlashCommands(agent) &&
+        !manualDialog &&
+        !menuOpen && (
+          <View style={styles.sessionStatus}>
+            <Text numberOfLines={1} style={[styles.statusText, styles.summary]}>
+              {[status.model, status.effort, status.context]
+                .filter(Boolean)
+                .join(" · ") || "终端按键"}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="打开会话操作面板"
+              onPress={() => {
+                Keyboard.dismiss();
+                setCommandsOpen(true);
+              }}
+              style={styles.commandButton}
+            >
+              <Text style={styles.controlLabel}>快捷命令</Text>
+            </Pressable>
+          </View>
+        )}
       {expanded ? (
         <ScrollView
           horizontal
@@ -278,6 +319,13 @@ export function TerminalControls({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.row}
         >
+          {supportsInput &&
+            button(
+              "Esc",
+              "发送 Esc",
+              !keyReady,
+              () => void pressKey("esc", "Esc"),
+            )}
           {button("换行", "在草稿中换行", !editing || !!sending, newline)}
           {supportsInput &&
             button(
@@ -305,22 +353,45 @@ export function TerminalControls({
             )}
         </ScrollView>
       ) : null}
-      <View style={styles.row}>
-        {attachments && !manualDialog
-          ? button(
-              "＋",
-              "添加图片",
-              !attachments.enabled || !!sending,
-              attachments.onAdd,
-            )
-          : supportsInput &&
-            button(
-              "Esc",
-              "发送 Esc",
-              !keyReady,
-              () => void pressKey("esc", "Esc"),
-            )}
+      <View style={styles.composeRow}>
+        {switchSession && !manualDialog && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="切换会话"
+            accessibilityHint={
+              switchSession.previous
+                ? "长按回到 " + switchSession.previous.title
+                : undefined
+            }
+            disabled={switchSession.disabled}
+            onPress={switchSession.open}
+            onLongPress={switchSession.previous?.open}
+            style={({ pressed }) => [
+              styles.toggle,
+              (pressed || switchSession.disabled) && styles.disabled,
+            ]}
+          >
+            <View style={styles.sessionButton}>
+              <BoardIcon name="sessions" size={23} color={colors.sessionText} />
+            </View>
+          </Pressable>
+        )}
         <View style={styles.field}>
+          {attachments && !manualDialog ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="添加图片"
+              disabled={!attachments.enabled || !!sending}
+              style={({ pressed }) => [
+                styles.toggle,
+                (!attachments.enabled || !!sending || pressed) &&
+                  styles.disabled,
+              ]}
+              onPress={attachments.onAdd}
+            >
+              <BoardIcon name="plus" size={22} color={colors.sessionText} />
+            </Pressable>
+          ) : null}
           {action.terminal && <Text style={styles.terminal}>&gt;_</Text>}
           <TextInput
             ref={input}
@@ -349,87 +420,62 @@ export function TerminalControls({
             placeholderTextColor={
               feedback ? colors.sessionReady : colors.sessionHint
             }
-            style={styles.draft}
+            style={[
+              styles.draft,
+              !action.terminal &&
+                (!attachments || manualDialog) &&
+                styles.indent,
+            ]}
           />
-          {!supportsSlashCommands(agent) && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={expanded ? "收起按键" : "展开按键与换行"}
-              accessibilityState={{ expanded }}
-              onPress={() => setExpanded(!expanded)}
-              style={styles.toggle}
-            >
-              <Text style={styles.toggleText}>
-                {expanded ? "收起" : "按键"}
-              </Text>
-            </Pressable>
-          )}
-        </View>
-        {button(
-          justSent
-            ? "✓"
-            : attachments?.count && !attachments.ready
-              ? "准备中"
-              : action.label,
-          action.working && !action.enter
-            ? "工作中，草稿保留至手动发送"
-            : justSent
-              ? "已发送"
-              : action.enter
-                ? "发送回车键"
-                : action.command
-                  ? "执行斜杠命令并回车"
-                  : action.terminal
-                    ? "提交到终端并回车"
-                    : "发送消息并回车",
-          !action.enabled ||
-            !!sending ||
-            justSent ||
-            (Boolean(attachments?.count) && !attachments?.ready),
-          () =>
-            action.enter ? void pressKey("enter", "回车") : void submit(draft),
-          !action.enter,
-        )}
-      </View>
-      {supportsSlashCommands(agent) && !manualDialog && !menuOpen && (
-        <View style={styles.sessionStatus}>
-          {status.model && (
-            <Text numberOfLines={1} style={styles.statusText}>
-              模型 {status.model}
-            </Text>
-          )}
-          {status.effort && (
-            <Text style={styles.statusText}>推理 {status.effort}</Text>
-          )}
-          {status.context && (
-            <Text numberOfLines={1} style={[styles.statusText, styles.context]}>
-              {status.context}
-            </Text>
-          )}
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={expanded ? "收起终端按键" : "展开终端按键"}
+            accessibilityLabel={
+              expanded ? "收起终端按键" : "展开终端按键与快捷命令"
+            }
             accessibilityState={{ expanded }}
             onPress={() => setExpanded(!expanded)}
-            style={styles.commandButton}
+            style={styles.toggle}
           >
-            <Text style={styles.controlLabel}>
-              {expanded ? "收起按键" : "按键"}
-            </Text>
+            <BoardIcon
+              name={expanded ? "chevron" : "keyboard"}
+              color={expanded ? colors.sessionAccent : colors.sessionMeta}
+              size={22}
+            />
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="打开会话操作面板"
-            onPress={() => {
-              Keyboard.dismiss();
-              setCommandsOpen(true);
-            }}
-            style={styles.commandButton}
-          >
-            <Text style={styles.controlLabel}>更多 ⋯</Text>
-          </Pressable>
+          {button(
+            justSent
+              ? "✓"
+              : attachments?.count && !attachments.ready
+                ? "准备中"
+                : action.label,
+            action.working && !action.enter
+              ? "工作中，草稿保留至手动发送"
+              : justSent
+                ? "已发送"
+                : action.enter
+                  ? "发送回车键"
+                  : action.command
+                    ? "执行斜杠命令并回车"
+                    : action.terminal
+                      ? "提交到终端并回车"
+                      : "发送消息并回车",
+            !action.enabled ||
+              !!sending ||
+              justSent ||
+              (Boolean(attachments?.count) && !attachments?.ready),
+            () =>
+              action.enter
+                ? void pressKey("enter", "回车")
+                : void submit(draft),
+            !action.enter,
+            !justSent &&
+              !action.enter &&
+              !action.command &&
+              !action.terminal &&
+              !(attachments?.count && !attachments.ready),
+          )}
         </View>
-      )}
+      </View>
     </>
   );
 }
@@ -454,7 +500,7 @@ const useStyles = themedStyles((colors) =>
       fontWeight: "600",
     },
     statusText: { color: colors.sessionMeta, fontSize: 11, lineHeight: 16 },
-    context: { flexShrink: 1, marginLeft: "auto" },
+    summary: { flex: 1 },
     suggestions: {
       maxHeight: 180,
       flexGrow: 0,
@@ -482,13 +528,33 @@ const useStyles = themedStyles((colors) =>
       fontSize: 13,
       fontWeight: "500",
     },
+    composeRow: { flexDirection: "row", alignItems: "flex-end", gap: 5 },
+    sessionButton: {
+      width: 40,
+      height: 40,
+      borderRadius: 20,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.sessionLine + "66",
+    },
+    sendTarget: { paddingHorizontal: 0, backgroundColor: "transparent" },
+    sendCircle: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: colors.sessionAccent,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    inactive: { backgroundColor: colors.sessionMeta },
+    indent: { paddingLeft: 15 },
     row: { flexDirection: "row", alignItems: "flex-end", gap: 6 },
     drawer: { flexGrow: 0 },
     key: {
       minWidth: 44,
       minHeight: 44,
       paddingHorizontal: 10,
-      borderRadius: 10,
+      borderRadius: 22,
       backgroundColor: colors.sessionField,
       alignItems: "center",
       justifyContent: "center",
@@ -501,7 +567,7 @@ const useStyles = themedStyles((colors) =>
       flexDirection: "row",
       alignItems: "flex-end",
       backgroundColor: colors.sessionField,
-      borderRadius: 12,
+      borderRadius: 23,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.sessionLine,
     },
@@ -509,18 +575,19 @@ const useStyles = themedStyles((colors) =>
       color: colors.sessionAccent,
       fontWeight: "600",
       fontSize: 14,
-      paddingLeft: 8,
+      paddingLeft: 10,
+      paddingRight: 5,
       lineHeight: 44,
     },
     draft: {
       flex: 1,
       minHeight: 44,
       maxHeight: 96,
-      paddingLeft: 10,
-      paddingRight: 2,
-      paddingTop: 11,
+      paddingLeft: 0,
+      paddingRight: 0,
+      paddingTop: 12,
       paddingBottom: 10,
-      fontSize: 16,
+      fontSize: 15,
       color: colors.sessionText,
       textAlignVertical: "top",
     },
@@ -530,11 +597,7 @@ const useStyles = themedStyles((colors) =>
       alignItems: "center",
       justifyContent: "center",
     },
-    toggleText: {
-      fontSize: 13,
-      fontWeight: "500",
-      color: colors.sessionAccent,
-    },
+
     feedback: { color: colors.sessionReady, fontSize: 13, textAlign: "center" },
     disabled: { opacity: 0.45 },
     pressed: { opacity: 0.65 },

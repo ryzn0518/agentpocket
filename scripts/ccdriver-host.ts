@@ -12,7 +12,11 @@ import {
   type InstallOptions,
 } from "./lib/hostManager.ts";
 import { createHerdrGateway } from "./lib/herdrGateway.ts";
-import { HostDiscovery, effectiveConfig } from "./lib/hostDiscovery.ts";
+import {
+  HostDiscovery,
+  effectiveConfig,
+  listenerStillBound,
+} from "./lib/hostDiscovery.ts";
 import { planSetup } from "./lib/hostSetup.ts";
 import { connectionCode } from "../src/herdr/pairing.ts";
 
@@ -86,10 +90,10 @@ async function serve(configFile: string) {
       ? setInterval(() => {
           if (checking || stopping) return;
           checking = true;
-          void effectiveConfig(stored, discovery)
+          void listenerStillBound(config, discovery)
             .then(
-              (next) => {
-                if (next.bind !== config.bind) {
+              (bound) => {
+                if (!bound) {
                   process.exitCode = 1;
                   stop();
                 }

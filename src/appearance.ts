@@ -3,7 +3,7 @@ import { darkColors, lightColors } from "./ui/theme.ts";
 export type ThemeMode = "system" | "light" | "dark";
 export type ColorScheme = "light" | "dark";
 export const sessionColors = [
-  { id: "default", label: "默认", dark: "#1e1e2e", light: "#ffffff" },
+  { id: "default", label: "默认", dark: "#0f1114", light: "#ffffff" },
   { id: "slate", label: "石墨", dark: "#1b2026", light: "#e8ebef" },
   { id: "blue", label: "海蓝", dark: "#102136", light: "#e7effb" },
   { id: "green", label: "森林", dark: "#14291e", light: "#e7f2e8" },
@@ -167,7 +167,7 @@ export function terminalPalette(
   const light =
     contrastRatio("#000000", background) > contrastRatio("#ffffff", background);
   const foreground = readableColor(
-    appearance?.foreground ?? (light ? "#4c4f69" : "#cdd6f4"),
+    appearance?.foreground ?? (light ? "#303731" : "#e0e3df"),
     background,
   );
   const ansi = light ? lightAnsi : darkAnsi;
@@ -175,7 +175,11 @@ export function terminalPalette(
     background,
     foreground,
     bands: {
-      prompt: tint(background, ansi[4]!, light ? 0.11 : 0.2),
+      prompt: tint(
+        background,
+        light ? lightColors.accent : darkColors.accent,
+        light ? 0.1 : 0.14,
+      ),
       added: tint(background, ansi[2]!, light ? 0.11 : 0.1),
       removed: tint(background, ansi[1]!, light ? 0.1 : 0.11),
     },

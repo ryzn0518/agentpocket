@@ -1,7 +1,11 @@
 import { parseAnsi } from "../vendor/collie/ansi.ts";
 import { splitLines } from "../vendor/collie/blocks.ts";
 import { detectPromptSelectRegion } from "../vendor/collie/harness/claude/prompt-select.ts";
-import { detectApprovalRegion } from "../vendor/collie/harness/codex/approval.ts";
+import {
+  detectApprovalRegion,
+  inputQuestion,
+} from "../vendor/collie/harness/codex/approval.ts";
+import { terminalInput } from "./terminalInput.ts";
 import { detectAskRegion } from "../vendor/collie/harness/codex/ask.ts";
 import type { HerdrKey } from "./contracts.ts";
 const keyNames: Record<string, HerdrKey> = {
@@ -25,9 +29,10 @@ const keyNames: Record<string, HerdrKey> = {
 };
 export function readDialog(agent: string | null, text: string) {
   const lines = splitLines(parseAnsi(text));
+  const approval = agent === "codex" ? detectApprovalRegion(lines) : null;
   const region =
     agent === "codex"
-      ? (detectApprovalRegion(lines) ?? detectAskRegion(lines))
+      ? (approval ?? detectAskRegion(lines))
       : agent === "claude-code" || agent === "claude"
         ? detectPromptSelectRegion(lines)
         : null;
@@ -68,7 +73,39 @@ export function readDialog(agent: string | null, text: string) {
           .join("\n")
           .trim()
       : "";
+  if (
+    approval &&
+    model.question === inputQuestion &&
+    !terminalInput(model.question, approvalSubject)
+  )
+    return null;
+  // Keep rule actions separate from immediate options. Old clients must
+  // never turn a longer-lived permission into an ordinary one-tap answer.
+  const ruleRows = (approval?.middleRows ?? []).map(
+    ({ digit, label, shortcut }) => {
+      const prefix =
+        /^Yes, and don['’]t ask again for commands that start with `([^`\r\n]+)`$/.exec(
+          label,
+        )?.[1];
+      const command =
+        model.question === "Would you like to run the following command?" &&
+        shortcut === "p" &&
+        prefix?.trim();
+      const patch =
+        model.question === "Would you like to make the following edits?" &&
+        shortcut === "a" &&
+        approval?.middleRows.length === 1 &&
+        /^Yes, and don['’]t ask again for these files$/.test(label);
+      return {
+        id: digit,
+        label,
+        prefix: command || null,
+        keys: command ? [digit] : patch ? ["a"] : null,
+      };
+    },
+  );
   return {
+    ruleRows,
     family: model.family,
     question: model.question,
     subject: subject || approvalSubject,

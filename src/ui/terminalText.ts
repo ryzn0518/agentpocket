@@ -52,6 +52,8 @@ export function terminalBlocks(
   text: Screen,
   columns: number | null,
   showImages = false,
+  literal = false,
+  compact = false,
 ) {
   const blocks: TerminalBlock[] = [];
   let paragraph: AnsiSegment[] = [];
@@ -96,8 +98,11 @@ export function terminalBlocks(
     }
   }
   let count = 0;
+  let blank = false;
   for (let i = 0; i < rows.length; i++) {
-    if (columns !== null) {
+    // A permission prompt may itself contain code fences, diffs, or tables.
+    // Do not collapse any of its rows into a preview card.
+    if (!literal && columns !== null) {
       const block =
         readCard(rows, values, i) ??
         readTable(lines, values, i) ??
@@ -107,11 +112,30 @@ export function terminalBlocks(
         if (block.kind === "table" || block.kind === "card") i = block.end - 1;
         insertPictures(i);
         count = 0;
+        blank = false;
         continue;
       }
     }
     const line = rows[i]!;
+    // Delay a conversation gap until the next row. Native cards and
+    // bubbles already provide margins. Preserve terminal and approval rows.
+    if (
+      compact &&
+      !literal &&
+      columns !== null &&
+      !line.band &&
+      !values[i]!.trim()
+    ) {
+      blank = true;
+      continue;
+    }
     const previous = blocks.at(-1);
+    if (blank) {
+      if (previous?.kind === "text" && !previous.band && !line.band)
+        append({ text: "\n", style: {}, muted: false });
+      else count = 0;
+      blank = false;
+    }
     if (
       !count ||
       count >= 48 ||
@@ -127,6 +151,13 @@ export function terminalBlocks(
     insertPictures(i);
   }
   return blocks;
+}
+
+// Only a single, unambiguous Codex/Claude turn gets a chat bubble.
+// Leave numbered choices, shell quotes and multi-row picks in the mirror.
+export function messageText(segments: AnsiSegment[]) {
+  const value = segments.map((s) => s.text).join("");
+  return /^[ \t]*[›❯][ \t]+(?!\d+[.)]\s)(\S[^\n]*)$/u.exec(value)?.[1] ?? null;
 }
 
 export function scaledFont(size: number, scale: number) {

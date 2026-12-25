@@ -37,6 +37,7 @@ async function fixture(methods = ["terminal.put"], rex?: RexBackend) {
         2, 0, 0, 0, 3,
       ]),
       autoMenu: false,
+      observers: new Set<NodeNet.Socket>(),
     };
     const socket = NodeNet.createServer((connection) => {
       if (state.offline) {
@@ -45,7 +46,23 @@ async function fixture(methods = ["terminal.put"], rex?: RexBackend) {
         return;
       }
       let buffer = "";
+      let framed = false;
+      let header = Buffer.alloc(0);
       connection.on("data", (chunk) => {
+        if (framed) {
+          header = Buffer.concat([header, chunk]);
+          if (header.length < 9 || header.length < 9 + header.readUInt32LE(5))
+            return;
+          expect(header.subarray(0, 5)).toEqual(Buffer.alloc(5));
+          expect(JSON.parse(header.subarray(9).toString())).toMatchObject({
+            method: "terminal.attach",
+            params: { observe: true, terminal: "t1", history: 0 },
+          });
+          state.observers.add(connection);
+          connection.once("close", () => state.observers.delete(connection));
+          connection.write("ready");
+          return;
+        }
         buffer += chunk.toString();
         if (!buffer.includes("\n")) return;
         const request = JSON.parse(buffer) as {
@@ -73,7 +90,11 @@ async function fixture(methods = ["terminal.put"], rex?: RexBackend) {
           labels: { where: "t3code / 1" },
         };
         let result: object;
-        if (request.method === "rpc.discover") {
+        if (request.method === "hello") {
+          expect(request.params.framed).toBe(true);
+          framed = true;
+          result = { generation: 1 };
+        } else if (request.method === "rpc.discover") {
           result = { methods: methods.map((name) => ({ name })) };
         } else if (request.method === "events.subscribe") {
           state.eventSubscribers.add(connection);
@@ -545,6 +566,57 @@ it("binds a touch answer to the freshly read prompt, deduplicates taps, and pres
   expect((await test.call("/api/herdr/answer", uncertain)).status).toBe(502);
   expect(test.state.keys).toHaveLength(2);
 });
+
+it.each([
+  ["0", "y"],
+  ["1", "esc"],
+])(
+  "binds terminal-input option %s to the exact current input, once",
+  async (option, key) => {
+    await using test = await fixture();
+    test.state.status = "blocked";
+    const raw = await NodeFSP.readFile(
+      new URL(
+        "../../src/herdr/fixtures/codex--terminal-input.txt",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    test.state.output = raw;
+    const query = new URLSearchParams({
+      pane_id: test.prompt.pane_id,
+      terminal_id: test.prompt.terminal_id,
+    });
+    const { dialog } = await (
+      await test.call("/api/herdr/output?" + query)
+    ).json();
+    expect(dialog.options.map((o: { id: string }) => o.id)).toEqual(["0", "1"]);
+    const answer = { ...test.prompt, dialog_id: dialog.id, option_id: option };
+    test.state.output = raw.replace("git status", "git log");
+    expect((await test.call("/api/herdr/answer", answer)).status).toBe(409);
+    expect(test.state.keys).toEqual([]);
+    test.state.output = raw;
+    expect(
+      (
+        await test.call("/api/herdr/answer", {
+          ...answer,
+          request_id: "input-ok",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await test.call("/api/herdr/answer", {
+          ...answer,
+          request_id: "input-replay",
+        })
+      ).status,
+    ).toBe(409);
+    expect(test.state.keys).toEqual([
+      { terminal: test.prompt.pane_id, keys: [key] },
+    ]);
+  },
+);
 
 it("reads bounded history on demand and never exposes actionable dialogs from a history snapshot", async () => {
   await using test = await fixture();
@@ -1150,4 +1222,117 @@ it("shares one authenticated port, never crosses terminal targets, and recovers 
   expect((await f.call(output)).status).toBe(200);
   f.state.offline = false;
   expect(await list()).toEqual(both);
+});
+
+it.each([
+  ["exec", "2"],
+  ["v0156-approval-patch", "a"],
+])(
+  "requires confirmation matching the live %s rule before sending its one shortcut",
+  async (name, shortcut) => {
+    await using test = await fixture();
+    test.state.status = "blocked";
+    test.state.output = await NodeFSP.readFile(
+      new URL(
+        "../../src/herdr/fixtures/codex--" +
+          (name === "exec" ? "approval-exec" : name) +
+          ".txt",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    const query = new URLSearchParams({
+      pane_id: test.prompt.pane_id,
+      terminal_id: test.prompt.terminal_id,
+    });
+    const { dialog } = await (
+      await test.call("/api/herdr/output?" + query)
+    ).json();
+    expect(dialog.options.map((o: { id: string }) => o.id)).toEqual(["0", "1"]);
+    expect(dialog.rules).toEqual([
+      { id: "2", label: expect.stringContaining("don't ask again") },
+    ]);
+    const answer = { ...test.prompt, dialog_id: dialog.id, option_id: "2" };
+    const confirmed = { ...answer, confirmed_rule: dialog.rules[0].label };
+    const send = (request_id: string, body: object) =>
+      test.call("/api/herdr/answer", { ...body, request_id });
+    expect((await send("unconfirmed", answer)).status).toBe(409);
+    expect(
+      (await send("mismatch", { ...confirmed, confirmed_rule: "other" }))
+        .status,
+    ).toBe(409);
+    expect(
+      (await send("wrong-option", { ...confirmed, option_id: "0" })).status,
+    ).toBe(409);
+    test.state.turn++;
+    expect((await send("expired", confirmed)).status).toBe(409);
+    expect(test.state.keys).toEqual([]);
+    const next = await (await test.call("/api/herdr/output?" + query)).json();
+    const fresh = { ...confirmed, dialog_id: next.dialog.id };
+    expect((await send("apply-rule", fresh)).status).toBe(200);
+    expect((await send("apply-rule", fresh)).status).toBe(200);
+    expect((await send("replayed", fresh)).status).toBe(409);
+    expect(
+      (
+        await send("reject-too", {
+          ...answer,
+          dialog_id: fresh.dialog_id,
+          option_id: "1",
+        })
+      ).status,
+    ).toBe(409);
+    expect(test.state.keys).toEqual([
+      { terminal: test.prompt.pane_id, keys: [shortcut] },
+    ]);
+  },
+);
+
+it("serves bounded read-only previews and streams only the changed range after a Core redraw", async () => {
+  await using f = await fixture(["terminal.attach", "terminal.read", "hello"]);
+  const { pane_id, terminal_id, gateway_id } = f.prompt;
+  const target = { pane_id, terminal_id };
+  const path =
+    "/api/herdr/screen-stream?" +
+    new URLSearchParams({ ...target, gateway_id });
+  const preview = "/api/herdr/previews";
+  const body = { targets: [target], gateway_id };
+  expect((await f.call(path, undefined, false)).status).toBe(401);
+  expect((await f.call(preview, body, false)).status).toBe(401);
+  expect(
+    (await f.call(preview, { ...body, targets: Array(5).fill(target) })).status,
+  ).toBe(400);
+  expect((await f.call(path.replace(gateway_id, "old"))).status).toBe(409);
+  f.state.output = "输出".repeat(200) + "123";
+  expect(await (await f.call(preview, body)).json()).toEqual({
+    gateway_id,
+    frames: [{ ...target, text: f.state.output }],
+  });
+  f.state.output += "4";
+  const res = await f.call(path);
+  expect(res.status).toBe(200);
+  const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    const read = async () => JSON.parse((await reader.read()).value!);
+    expect(await read()).toEqual({
+      ...target,
+      gateway_id,
+      seq: 1,
+      text: f.state.output,
+    });
+    f.state.output += "5";
+    expect(await read()).toEqual({
+      ...target,
+      gateway_id,
+      seq: 2,
+      patch: { at: 404, remove: 0, insert: "5" },
+    });
+    expect(f.state.observers.size).toBe(1);
+    expect(f.state.keys).toEqual([]);
+    expect(f.state.prompts).toBe(0);
+  } finally {
+    await reader.cancel();
+  }
+  await expect.poll(() => f.state.observers.size).toBe(0);
+  f.state.terminal++;
+  expect((await f.call(path)).status).toBe(409);
 });

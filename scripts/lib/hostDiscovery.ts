@@ -1,6 +1,7 @@
 import * as FS from "node:fs/promises";
 import * as Path from "node:path";
 import * as Net from "node:net";
+import { networkInterfaces } from "node:os";
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
@@ -68,7 +69,10 @@ export class HostDiscovery {
     readonly run: CommandRunner = runCommand,
     readonly choose: Choose = chooseInTerminal,
   ) {}
-  async network(preferred?: string): Promise<NetworkInfo | undefined> {
+  async network(
+    preferred?: string,
+    listener?: { profile: string; address: string },
+  ): Promise<NetworkInfo | undefined> {
     const e = this.environment;
     const paths = [
       ...new Set([
@@ -86,6 +90,7 @@ export class HostDiscovery {
       ]),
     ];
     for (const executable of paths) {
+      if (listener && preferred && executable !== preferred) continue;
       try {
         await FS.access(executable, constants.X_OK);
       } catch {
@@ -95,18 +100,27 @@ export class HostDiscovery {
       const address = /^NetBird IP:\s*(\d+\.\d+\.\d+\.\d+)/m.exec(
         result.stdout,
       )?.[1];
-      const management = /^Management:\s*(\w+)/m.exec(result.stdout)?.[1];
+      const management = /^Management:[ \t]*(\w+)/m.exec(result.stdout)?.[1];
+      const profile = /^Profile:[ \t]*(\S[^\r\n]*)/m
+        .exec(result.stdout)?.[1]
+        ?.trim();
+      // Existing peers can still use the tunnel during a management outage.
+      // Never relax discovery for a new listener or a different identity.
+      const sameListener =
+        listener &&
+        executable === preferred &&
+        profile === listener.profile &&
+        address === listener.address;
       if (
         result.code !== 0 ||
         !address ||
         !isHerdrPrivateAddress(address) ||
         address === "127.0.0.1" ||
-        (management !== undefined && management !== "Connected")
+        (management !== undefined &&
+          management !== "Connected" &&
+          !(management === "Disconnected" && sameListener))
       )
         continue;
-      const profile = /^Profile:\s*(\S[^\r\n]*)/m
-        .exec(result.stdout)?.[1]
-        ?.trim();
       return { address, executable, ...(profile ? { profile } : {}) };
     }
     return undefined;
@@ -327,6 +341,31 @@ export async function freePort(bind: string, preferred = 8787) {
     if (free) return port;
   }
   throw new Error("没有找到可用的网关端口，请关闭不用的服务后重试。");
+}
+
+export async function listenerStillBound(
+  config: HostConfig,
+  discovery: HostDiscovery,
+  interfaces: Record<
+    string,
+    { address: string; internal: boolean }[] | undefined
+  > = networkInterfaces(),
+) {
+  if (config.bindMode !== "auto") return true;
+  const present = Object.values(interfaces).some((rows) =>
+    rows?.some((row) => !row.internal && row.address === config.bind),
+  );
+  if (!present) return false;
+  const network = await discovery.network(
+    config.netbirdCLI,
+    config.netbirdProfile
+      ? { profile: config.netbirdProfile, address: config.bind }
+      : undefined,
+  );
+  return (
+    network?.address === config.bind &&
+    (!config.netbirdProfile || network.profile === config.netbirdProfile)
+  );
 }
 
 export async function effectiveConfig(

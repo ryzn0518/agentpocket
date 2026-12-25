@@ -1,3 +1,9 @@
+import { ScreenFeed } from "./screenFeed.ts";
+import {
+  previewRequest,
+  screenStream,
+  type Screen,
+} from "../../src/herdr/screenStream.ts";
 // @effect-diagnostics nodeBuiltinImport:off - Standalone Node gateway and its socket integration tests run outside the application Effect runtime.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
@@ -330,6 +336,7 @@ export function createHerdrGateway(options: {
           agent.status_ms,
           parsed.signature,
           parsed.options,
+          parsed.ruleRows,
         ]),
       )
       .digest("hex");
@@ -340,6 +347,13 @@ export function createHerdrGateway(options: {
         family: parsed.family,
         question: parsed.question,
         subject: parsed.subject,
+        ...(parsed.ruleRows.length
+          ? {
+              rules: parsed.ruleRows
+                .filter((r) => r.keys)
+                .map(({ id, label }) => ({ id, label })),
+            }
+          : {}),
         options: parsed.options.map(({ id, label, description }) => ({
           id,
           label,
@@ -396,6 +410,33 @@ export function createHerdrGateway(options: {
       },
     };
   };
+  const readOutput = async (
+    pane: string,
+    terminal: string,
+    historyLines: number,
+  ): Promise<Screen> => {
+    if (rex && useRex(pane)) {
+      return { text: await rex.read(pane, terminal, historyLines) };
+    }
+    const agent = await findAgent(pane, terminal);
+    const result = decodeRead(
+      await callHerdr(
+        socketPath,
+        "terminal.read",
+        { terminal: pane, lines: historyLines },
+        historyLines ? 8_000 : 15_000,
+      ),
+    );
+    const dialog = historyLines === 0 ? interactive(agent, result.text) : null;
+    const menu =
+      historyLines === 0 && !dialog ? modelMenu(agent, result.text) : null;
+    return {
+      text: result.text,
+      ...(dialog ? { dialog: dialog.wire } : {}),
+      ...(menu ? { menu: menu.wire } : {}),
+    };
+  };
+  const feed = new ScreenFeed(gatewayID, readOutput);
   const server = NodeHttp.createServer(async (request, response) => {
     const send = (status: number, value: object) => {
       if (response.destroyed || response.writableEnded) return;
@@ -419,6 +460,8 @@ export function createHerdrGateway(options: {
         !socketPath &&
         ![
           "/api/herdr/health",
+          "/api/herdr/screen-stream",
+          "/api/herdr/previews",
           "/api/herdr/agents",
           "/api/herdr/output",
           "/api/herdr/input",
@@ -440,10 +483,12 @@ export function createHerdrGateway(options: {
         request.method === "GET" &&
         url.pathname === "/api/herdr/agents"
       ) {
+        const list = await snapshot();
         send(200, {
           protocol: "t3-herdr-v1",
           gateway_id: gatewayID,
-          ...(await snapshot()),
+          ...list,
+          capabilities: [...list.capabilities, screenStream],
         });
       } else if (
         request.method === "GET" &&
@@ -518,28 +563,32 @@ export function createHerdrGateway(options: {
           throw new GatewayError(400, "历史行数应为 0 到 1000。");
         const pane = url.searchParams.get("pane_id") ?? "";
         const terminal = url.searchParams.get("terminal_id") ?? "";
-        if (rex && useRex(pane)) {
-          send(200, { text: await rex.read(pane, terminal, historyLines) });
-          return;
-        }
-        const agent = await findAgent(pane, terminal);
-        const result = decodeRead(
-          await callHerdr(
-            socketPath,
-            "terminal.read",
-            { terminal: pane, lines: historyLines },
-            historyLines ? 8_000 : 15_000,
-          ),
+        send(200, await readOutput(pane, terminal, historyLines));
+      } else if (
+        request.method === "GET" &&
+        url.pathname === "/api/herdr/screen-stream"
+      ) {
+        const pane_id = url.searchParams.get("pane_id") ?? "";
+        const terminal_id = url.searchParams.get("terminal_id") ?? "";
+        const rexTarget = useRex(pane_id);
+        await feed.serve(
+          response,
+          url.searchParams.get("gateway_id") ?? "",
+          { pane_id, terminal_id },
+          !rexTarget && (await features.has("terminal.attach"))
+            ? socketPath
+            : undefined,
+          rexTarget,
         );
-        const dialog =
-          historyLines === 0 ? interactive(agent, result.text) : null;
-        const menu =
-          historyLines === 0 && !dialog ? modelMenu(agent, result.text) : null;
-        send(200, {
-          text: result.text,
-          ...(dialog ? { dialog: dialog.wire } : {}),
-          ...(menu ? { menu: menu.wire } : {}),
-        });
+      } else if (
+        request.method === "POST" &&
+        url.pathname === "/api/herdr/previews"
+      ) {
+        const data = await readBody(
+          request,
+          Schema.decodeUnknownSync(previewRequest),
+        );
+        send(200, await feed.previews(data));
       } else if (
         request.method === "POST" &&
         [
@@ -715,13 +764,19 @@ export function createHerdrGateway(options: {
               );
               const current = await findAgent(body.pane_id, body.terminal_id);
               const dialog = interactive(current, result.text);
-              const option = dialog?.parsed.options.find(
-                (o) => o.id === body.option_id,
-              );
+              const keys =
+                body.confirmed_rule === undefined
+                  ? dialog?.parsed.options.find((o) => o.id === body.option_id)
+                      ?.keys
+                  : dialog?.parsed.ruleRows.find(
+                      (r) =>
+                        r.id === body.option_id &&
+                        r.label === body.confirmed_rule,
+                    )?.keys;
               if (
                 !dialog ||
                 dialog.wire.id !== body.dialog_id ||
-                !option ||
+                !keys ||
                 consumedDialogs.has(body.dialog_id)
               )
                 throw new GatewayError(
@@ -734,7 +789,7 @@ export function createHerdrGateway(options: {
                 await callHerdr(
                   socketPath,
                   "terminal.keys",
-                  { terminal: body.pane_id, keys: option.keys },
+                  { terminal: body.pane_id, keys },
                   15_000,
                 ),
               );

@@ -70,3 +70,27 @@ describe("touch dialog adapter, using Collie captures", () => {
     expect(readDialog("claude-code", focused)).toBeNull();
   });
 });
+
+it("keeps wrapped rules numbered and does not invent shortcuts for unknown rows", () => {
+  const capture = fixture("codex--approval-exec")
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n");
+  const text = capture
+    .replace("commands that start", "commands that\n     start")
+    .replace(
+      "3. No,",
+      "3. Yes, and don't ask again across all machines (p)\n  4. No,",
+    );
+  const parsed = readDialog("codex", text)!;
+  expect(parsed.options.map((o) => o.keys)).toEqual([["1"], ["4"]]);
+  expect(parsed.ruleRows).toMatchObject([
+    { id: "2", keys: ["2"] },
+    { id: "3", keys: null },
+  ]);
+  expect(readDialog("codex", text.replace("4. No", "5. No"))).toBeNull();
+  expect(
+    readDialog("codex", text.replaceAll("(p)", "(z)"))?.ruleRows[0]?.keys,
+  ).toBeNull();
+});

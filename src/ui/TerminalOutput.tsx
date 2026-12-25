@@ -28,8 +28,9 @@ import {
   type TerminalBand,
 } from "../appearance.ts";
 import { tableColumnWidths } from "./terminalStructure.ts";
-import { terminalBlocks, scaledFont } from "./terminalText.ts";
+import { messageText, terminalBlocks, scaledFont } from "./terminalText.ts";
 import { themedStyles } from "./AppTheme.tsx";
+import { BoardIcon } from "./BoardIcon.tsx";
 import { OutputCard } from "./OutputCard.tsx";
 import type { SessionImage } from "../herdr/images.ts";
 import { ImageReferenceCard } from "./ImageReferenceCard.tsx";
@@ -68,9 +69,12 @@ function distance(event: GestureResponderEvent) {
 export const TerminalOutput = memo(function TerminalOutput({
   text,
   liveRuns,
+  emptyLabel,
   fontSize,
   appearance,
   wrap = true,
+  conversation = false,
+  permissionID,
   history,
   onFont,
   onImage,
@@ -78,16 +82,19 @@ export const TerminalOutput = memo(function TerminalOutput({
 }: {
   text: string;
   liveRuns?: AnsiSegment[];
+  emptyLabel?: string;
   fontSize: number;
   appearance?: SessionAppearance;
   wrap?: boolean;
+  conversation?: boolean;
+  permissionID?: string;
   onFont?(size: number): void;
   onImage?(path: string, image?: SessionImage): void;
   imageLoader?(path: string, signal: AbortSignal): Promise<SessionImage>;
   history?: {
     reading: boolean;
     changed: boolean;
-    showResume?: boolean;
+    resumeLabel?: string;
     loading: boolean;
     error: string | null;
     canLoad: boolean;
@@ -99,7 +106,7 @@ export const TerminalOutput = memo(function TerminalOutput({
 }) {
   const { reading, changed, loading, error, canLoad, canHold } = history ?? {};
   const parsed = useMemo(() => liveRuns ?? parseAnsi(text), [text, liveRuns]);
-  const { scheme, styles } = useStyles();
+  const { scheme, styles, colors } = useStyles();
   const palette = useMemo(
     () => terminalPalette(scheme, appearance),
     [scheme, appearance],
@@ -118,17 +125,33 @@ export const TerminalOutput = memo(function TerminalOutput({
   // A live redraw can change text without changing its measured height.
   useLayoutEffect(() => {
     if (!reading) {
-      lastText.current = text;
+      // If earlier lines arrive while the user is reading a permission,
+      // keep the old boundary until onContentSizeChange anchors the viewport.
+      if (following.current || !text.endsWith(lastText.current))
+        lastText.current = text;
       if (limit !== batchSize) setLimit(batchSize);
     }
   }, [reading, text, limit]);
   const unit = fontSize * fontScale * 0.61;
   const columns = wrap ? Math.max(12, Math.floor((width - 20) / unit)) : null;
+  const permission = !!permissionID;
   const blocks = useMemo(
-    () => terminalBlocks(parsed, columns, Boolean(onImage)),
-    [parsed, columns, Boolean(onImage)],
+    () =>
+      terminalBlocks(
+        parsed,
+        columns,
+        Boolean(onImage),
+        permission,
+        conversation,
+      ),
+    [parsed, columns, Boolean(onImage), permission, conversation],
   );
-  const windowSize = history ? (reading ? limit : batchSize) : blocks.length;
+  const windowSize =
+    history && (reading || !permission)
+      ? reading
+        ? limit
+        : batchSize
+      : blocks.length;
   const first = Math.max(0, blocks.length - windowSize);
   useLayoutEffect(() => {
     if (!reading) previousFirst.current = first;
@@ -146,7 +169,7 @@ export const TerminalOutput = memo(function TerminalOutput({
     if (!blocks.length)
       return (
         <Text style={[base, styles.rows, { color: palette.muted }]}>
-          {text ? "终端暂无输出" : "正在读取终端…"}
+          {emptyLabel ?? (text ? "终端暂无输出" : "正在读取终端…")}
         </Text>
       );
     const runs = (
@@ -279,11 +302,50 @@ export const TerminalOutput = memo(function TerminalOutput({
         );
       }
       const { segments, band } = block;
+      if (wrap && conversation && band === "prompt") {
+        const message = messageText(segments);
+        if (message) {
+          const footer = blocks[i + 1];
+          if (
+            message === "Ask Codex to do anything" &&
+            i === blocks.length - 2 &&
+            footer?.kind === "text" &&
+            /^\s*(?:gpt-|o[134]\b)/i.test(
+              footer.segments.map((s) => s.text).join(""),
+            )
+          )
+            return null;
+          return (
+            <View
+              key={i}
+              style={[styles.bubble, { backgroundColor: palette.bands.prompt }]}
+            >
+              <Text
+                selectable
+                style={{
+                  color: palette.foreground,
+                  fontSize: fontSize + 2,
+                  lineHeight: Math.ceil((fontSize + 2) * 1.45),
+                }}
+              >
+                {message}
+              </Text>
+            </View>
+          );
+        }
+      }
+      // Respect spacing in aligned output even if a table has no borders.
+      const prose =
+        wrap &&
+        conversation &&
+        !band &&
+        !/\S(?: {3,}|\t)\S/.test(segments.map((s) => s.text).join(""));
       return (
         <View
           key={i}
           style={[
             styles.rows,
+            prose && styles.reply,
             band && { backgroundColor: palette.bands[band] },
             band === "prompt" && styles.prompt,
           ]}
@@ -293,7 +355,18 @@ export const TerminalOutput = memo(function TerminalOutput({
               style={[styles.edge, { backgroundColor: palette.promptEdge }]}
             />
           ) : null}
-          <Text selectable style={base}>
+          <Text
+            selectable
+            style={
+              prose
+                ? {
+                    color: palette.foreground,
+                    fontSize: fontSize + 1,
+                    lineHeight: Math.ceil((fontSize + 1) * 1.48),
+                  }
+                : base
+            }
+          >
             {runs(segments, band)}
           </Text>
         </View>
@@ -301,6 +374,9 @@ export const TerminalOutput = memo(function TerminalOutput({
     });
   }, [
     text,
+    emptyLabel,
+    wrap,
+    conversation,
     blocks,
     first,
     fontSize,
@@ -318,7 +394,7 @@ export const TerminalOutput = memo(function TerminalOutput({
   useEffect(() => {
     following.current = !reading;
     if (!reading) bottom();
-  }, [reading]);
+  }, [reading, permissionID]);
   useEffect(() => {
     const followKeyboard = () => {
       if (following.current) bottom();
@@ -406,6 +482,12 @@ export const TerminalOutput = memo(function TerminalOutput({
           )
             return;
           const remaining = contentSize.height - y - layoutMeasurement.height;
+          // Reading a long approval should not hide the shortcuts or change
+          // the viewport. Only pulling beyond the top enters read-only history.
+          if (permission && !reading && y >= -24) {
+            following.current = remaining < 8;
+            return;
+          }
           if (delta < 0 && (remaining > 20 || y < -24) && canHold) {
             if (following.current) {
               following.current = false;
@@ -473,16 +555,40 @@ export const TerminalOutput = memo(function TerminalOutput({
           </Text>
         </Pressable>
       ) : null}
-      {reading && history?.showResume !== false ? (
+      {reading ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="回到最新输出"
+          accessibilityLabel={
+            history?.resumeLabel ??
+            (changed ? "有新输出，回到最新" : "回到最新输出")
+          }
           onPress={resume}
-          style={[styles.pill, styles.follow]}
+          style={styles.follow}
         >
-          <Text style={styles.label}>
-            {changed ? "有新输出  ↓" : "回到最新  ↓"}
-          </Text>
+          <View
+            style={[
+              styles.badge,
+              (changed || history?.resumeLabel) && styles.fresh,
+            ]}
+          >
+            <BoardIcon
+              name="down"
+              color={
+                changed || history?.resumeLabel
+                  ? colors.sessionDock
+                  : colors.sessionText
+              }
+              size={16}
+            />
+            <Text
+              style={[
+                styles.followText,
+                (changed || history?.resumeLabel) && styles.freshText,
+              ]}
+            >
+              {history?.resumeLabel ?? (changed ? "有新输出" : "回到最新")}
+            </Text>
+          </View>
         </Pressable>
       ) : null}
       {zoom !== null ? (
@@ -509,6 +615,17 @@ const useStyles = themedStyles((colors) =>
     columnLine: { borderLeftWidth: StyleSheet.hairlineWidth },
     cell: { paddingHorizontal: 8, paddingVertical: 6 },
     heading: { fontWeight: "700" },
+    bubble: {
+      alignSelf: "flex-end",
+      marginHorizontal: 14,
+      marginVertical: 12,
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      borderRadius: 18,
+      borderBottomRightRadius: 5,
+      maxWidth: "88%",
+    },
+    reply: { paddingHorizontal: 16 },
     prompt: { paddingVertical: 4 },
     edge: { position: "absolute", top: 0, bottom: 0, left: 0, width: 3 },
     output: {
@@ -524,7 +641,29 @@ const useStyles = themedStyles((colors) =>
       borderColor: colors.line,
       borderWidth: 1,
     },
-    follow: { alignSelf: "flex-end", marginRight: 12, marginVertical: 4 },
+    follow: {
+      alignSelf: "center",
+      minHeight: 44,
+      justifyContent: "center",
+      paddingHorizontal: 10,
+    },
+    badge: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      paddingVertical: 6,
+      paddingHorizontal: 13,
+      backgroundColor: colors.sessionDock,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.sessionLine,
+      borderRadius: 20,
+    },
+    fresh: {
+      backgroundColor: colors.sessionAccent,
+      borderColor: colors.sessionAccent,
+    },
+    followText: { color: colors.sessionText, fontSize: 13, fontWeight: "600" },
+    freshText: { color: colors.sessionDock },
     notice: { position: "absolute", alignSelf: "center", top: 8 },
     label: { color: colors.accent, fontSize: 13, fontWeight: "600" },
   }),

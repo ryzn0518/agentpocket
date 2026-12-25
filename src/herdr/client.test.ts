@@ -154,6 +154,18 @@ function fixture() {
       };
     }
     expect(init.headers.Authorization).toBe("Bearer device-token");
+    if (url.endsWith("/health")) {
+      return {
+        ok: true,
+        status: 200,
+        url,
+        json: async () => ({
+          service: "ccdriver-host",
+          protocol: "t3-herdr-v1",
+          gateway_id: state.gateway,
+        }),
+      };
+    }
     const history = new URL(url).searchParams.has("history_lines");
     if (history) await state.beforeHistory();
     return {
@@ -906,6 +918,422 @@ it("gives event long polls a bounded 25-second deadline and forwards caller canc
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await second).toMatchObject({ name: "TimeoutError" });
     expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shows a read-only frame immediately on return and replaces it only after sync", async () => {
+  const { c, signal, state } = await activeSession();
+  const session = c.getSnapshot().selected!;
+  c.select(null);
+  c.select(session);
+  expect(c.getSnapshot()).toMatchObject({
+    preview: state.screen,
+    dialog: null,
+    inputReady: false,
+  });
+  state.dialog = null;
+  await c.sync(signal);
+  c.select(null);
+  c.select({ ...session, pane_id: "other-machine/t1" });
+  expect(c.getSnapshot().preview).toBe("");
+  c.select(session);
+  expect(c.getSnapshot()).toMatchObject({
+    preview: "输出",
+    output: "",
+    inputReady: false,
+    dialog: null,
+    menu: null,
+  });
+  expect(await c.send("stale", signal)).toBe(false);
+  expect(state.submissions).toBe(0);
+  state.screen = "new output";
+  await c.sync(signal);
+  expect(c.getSnapshot()).toMatchObject({
+    preview: "",
+    output: "new output",
+    inputReady: true,
+  });
+  await c.send("ok", signal);
+  c.select(null);
+  c.select(session);
+  expect(c.getSnapshot().preview).toBe("");
+});
+
+it("does not show previously cached output after gateway replacement or expiry", async () => {
+  const { c, signal, state } = await activeSession();
+  const session = c.getSnapshot().selected!;
+  state.dialog = null;
+  await c.sync(signal);
+  c.select(null);
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(Date.now() + 61_000);
+    c.select(session);
+    expect(c.getSnapshot().preview).toBe(state.screen);
+    c.select(null);
+    vi.setSystemTime(Date.now() + 15 * 60_000);
+    c.select(session);
+    expect(c.getSnapshot().preview).toBe("");
+  } finally {
+    vi.useRealTimers();
+  }
+  await c.sync(signal);
+  c.select(null);
+  state.gateway = "replacement";
+  await c.sync(signal);
+  c.select(session);
+  expect(c.getSnapshot().preview).toBe("");
+});
+
+it("overlaps the press with one screen request, cancels abandoned gestures, and checks the roster", async () => {
+  const { ports, state } = fixture();
+  const screens: AbortSignal[] = [];
+  const c = new HerdrController({
+    ...ports,
+    fetch: (url, init) => {
+      if (url.includes("/output?")) screens.push(init.signal!);
+      return ports.fetch(url, init);
+    },
+  });
+  const signal = new AbortController().signal;
+  await c.connect("http://100.80.10.20:8787", "device-token", signal);
+  const session = c.getSnapshot().selected!;
+  c.select(null);
+  c.prepare(session);
+  expect(screens.length).toBe(1);
+  c.cancelPreparation();
+  expect(screens[0]?.aborted).toBe(true);
+  c.prepare(session);
+  c.select(session);
+  expect(c.getSnapshot()).toMatchObject({
+    inputReady: false,
+    dialog: null,
+    output: "",
+  });
+  await c.sync(signal);
+  expect(screens.length).toBe(2);
+  expect(c.getSnapshot().output).toBe(state.screen);
+  c.select(null);
+  c.prepare(session);
+  c.select(session);
+  state.gateway = "new";
+  state.screen = "fresh";
+  await c.sync(signal);
+  expect(screens.length).toBe(4);
+  expect(c.getSnapshot().output).toBe("fresh");
+});
+
+it("does not treat a remembered rule as an immediate answer, including on a legacy gateway", async () => {
+  const { c, state, signal } = await activeSession();
+  const label = "example rule";
+  expect(await c.confirmRule("dialog-a", "2", label, signal)).toBe(false);
+  state.dialog = { ...state.dialog!, rules: [{ id: "2", label }] };
+  await c.sync(signal);
+  expect(await c.answer("dialog-a", "2", signal)).toBe(false);
+  expect(await c.confirmRule("dialog-a", "2", "other", signal)).toBe(false);
+  expect(await c.confirmRule("stale", "2", label, signal)).toBe(false);
+  expect(state.submissions).toBe(0);
+  expect(await c.confirmRule("dialog-a", "2", label, signal)).toBe(true);
+  expect(await c.confirmRule("dialog-a", "2", label, signal)).toBe(false);
+  expect(state.submissions).toBe(1);
+});
+async function openingSession(wrap: (fetch: HerdrFetch) => HerdrFetch) {
+  const { ports, state } = fixture();
+  const c = new HerdrController({ ...ports, fetch: wrap(ports.fetch) });
+  const request = new AbortController();
+  await c.connect("http://100.80.10.20:8787", "device-token", request.signal);
+  const agent = c.getSnapshot().selected!;
+  c.select(null);
+  c.prepare(agent);
+  c.select(agent);
+  return { c, request, state };
+}
+
+it("opens a verified screen without a machine scan, then refreshes the roster on the next poll", async () => {
+  const paths: string[] = [];
+  const { c, request, state } = await openingSession((fetch) => (url, init) => {
+    paths.push(new URL(url).pathname.split("/").at(-1)!);
+    return fetch(url, init);
+  });
+  await c.sync(request.signal);
+  expect(paths).toEqual(["agents", "output", "health"]);
+  expect(c.getSnapshot()).toMatchObject({
+    inputReady: true,
+    output: state.screen,
+  });
+  await c.sync(request.signal);
+  expect(paths.slice(3)).toEqual(["agents", "output"]);
+});
+
+it("falls back to a full scan on a legacy host and drops a disappeared pane", async () => {
+  let scans = 0;
+  const { c, request } = await openingSession((fetch) => async (url, init) => {
+    if (url.endsWith("/health")) throw new Error("unsupported");
+    const response = await fetch(url, init);
+    if (url.endsWith("/agents") && ++scans > 1) {
+      const data = (await response.json()) as object;
+      return { ...response, json: async () => ({ ...data, agents: [] }) };
+    }
+    return response;
+  });
+  await c.sync(request.signal);
+  expect(scans).toBe(2);
+  expect(c.getSnapshot()).toMatchObject({
+    selected: null,
+    output: "",
+    dialog: null,
+    inputReady: false,
+  });
+});
+
+it.each([true, false])(
+  "bounds slow first-frame reads and cancels the loser (navigate away: %s)",
+  async (leave) => {
+    vi.useFakeTimers();
+    try {
+      const reads: AbortSignal[] = [];
+      const { c, request, state } = await openingSession(
+        (fetch) => async (url, init) => {
+          if (url.includes("/output?") && reads.push(init.signal) === 1) {
+            await new Promise<void>((_, reject) =>
+              init.signal.addEventListener(
+                "abort",
+                () => reject(new Error("cancelled")),
+                { once: true },
+              ),
+            );
+          }
+          return fetch(url, init);
+        },
+      );
+      const pending = c.sync(request.signal);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(reads).toHaveLength(1);
+      expect(c.getSnapshot().inputReady).toBe(false);
+      if (leave) {
+        c.select(null);
+        request.abort();
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(reads[0]?.aborted).toBe(true);
+      expect(reads).toHaveLength(leave ? 1 : 2);
+      expect(c.getSnapshot().output).toBe(leave ? "" : state.screen);
+      expect(c.getSnapshot().inputReady).toBe(!leave);
+      expect(state.submissions).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("rechecks a rejected target without retrying a refused screen", async () => {
+  let reads = 0;
+  let scans = 0;
+  const { c, request } = await openingSession((fetch) => async (url, init) => {
+    if (url.endsWith("/agents")) scans++;
+    if (url.includes("/output?")) {
+      reads++;
+      return {
+        url,
+        ok: false,
+        status: 409,
+        json: async () => ({ error: "target changed" }),
+      };
+    }
+    return fetch(url, init);
+  });
+  await c.sync(request.signal);
+  expect(reads).toBe(1);
+  expect(scans).toBe(2);
+  expect(c.getSnapshot()).toMatchObject({
+    inputReady: false,
+    dialog: null,
+    output: "",
+  });
+});
+
+it("recovers one broken connection immediately without resending an action", async () => {
+  let reads = 0;
+  const { c, request, state } = await openingSession(
+    (fetch) => async (url, init) => {
+      if (url.includes("/output?") && ++reads === 1)
+        throw new TypeError("network unavailable");
+      return fetch(url, init);
+    },
+  );
+  await c.sync(request.signal);
+  expect(reads).toBe(2);
+  expect(state.submissions).toBe(0);
+  expect(c.getSnapshot()).toMatchObject({
+    inputReady: true,
+    output: state.screen,
+  });
+});
+
+it("does not publish a prepared dialog until gateway identity is known", async () => {
+  const health = Promise.withResolvers<void>();
+  const { c, request, state } = await openingSession(
+    (fetch) => async (url, init) => {
+      if (url.endsWith("/health")) await health.promise;
+      return fetch(url, init);
+    },
+  );
+  const pending = c.sync(request.signal);
+  expect(c.getSnapshot()).toMatchObject({
+    inputReady: false,
+    output: "",
+    dialog: null,
+  });
+  c.select(null);
+  health.resolve();
+  await pending;
+  expect(c.getSnapshot()).toMatchObject({
+    selected: null,
+    inputReady: false,
+    output: "",
+    dialog: null,
+  });
+  expect(state.submissions).toBe(0);
+});
+
+async function streamingSession() {
+  const { ports, state } = fixture();
+  const requests: string[] = [];
+  const streams: {
+    send: (seq: number, text: string) => void;
+    close: () => void;
+    signal: AbortSignal;
+  }[] = [];
+  const c = new HerdrController({
+    ...ports,
+    fetch: async (url, init) => {
+      const path = new URL(url).pathname.split("/").at(-1)!;
+      requests.push(path);
+      const ok = { ok: true, status: 200, url, json: async () => ({}) };
+      if (path === "screen-stream") {
+        const query = new URL(url).searchParams;
+        return {
+          ...ok,
+          body: new ReadableStream<Uint8Array>({
+            start(stream) {
+              streams.push({
+                signal: init.signal,
+                close: () => stream.close(),
+                send: (seq, text) =>
+                  stream.enqueue(
+                    new TextEncoder().encode(
+                      JSON.stringify({
+                        seq,
+                        text,
+                        gateway_id: state.gateway,
+                        pane_id: query.get("pane_id"),
+                        terminal_id: query.get("terminal_id"),
+                        dialog: state.dialog,
+                      }) + "\n",
+                    ),
+                  ),
+              });
+            },
+          }),
+        };
+      }
+      if (path === "previews") {
+        const { targets } = JSON.parse(init.body!);
+        return {
+          ...ok,
+          json: async () => ({
+            gateway_id: state.gateway,
+            frames: targets.map((item: object) => ({
+              ...item,
+              text: "cached approval",
+            })),
+          }),
+        };
+      }
+      const response = await ports.fetch(url, init);
+      if (path !== "agents") return response;
+      const roster =
+        (await response.json()) as typeof import("./contracts.ts").HerdrSnapshot.Type;
+      return {
+        ...response,
+        json: async () => ({
+          ...roster,
+          capabilities: [...roster.capabilities!, "screen-stream-v1"],
+          agents: [
+            roster.agents[0],
+            {
+              ...roster.agents[0],
+              agent_status: "blocked",
+              pane_id: "remote/t1",
+              terminal_id: "two",
+            },
+          ],
+        }),
+      };
+    },
+  });
+  const signal = new AbortController().signal;
+  await c.connect("http://100.80.10.20:8787", "device-token", signal);
+  await c.sync(signal);
+  return { c, signal, streams, requests, state };
+}
+
+it("preloads blocked siblings, drops retired frames and enables approval only after the live stream arrives", async () => {
+  const { c, signal, streams, state, requests } = await streamingSession();
+  const [first, second] = c.getSnapshot().snapshot!.agents;
+  streams[0]!.send(1, "A");
+  await vi.waitFor(() => expect(c.getSnapshot().output).toBe("A"));
+  c.select(second!);
+  expect(streams[0]!.signal.aborted).toBe(true);
+  expect(c.getSnapshot()).toMatchObject({
+    preview: "cached approval",
+    dialog: null,
+    inputReady: false,
+  });
+  await c.sync(signal);
+  expect(await c.answer("dialog-a", "0", signal)).toBe(false);
+  expect(await c.send("wrong", signal)).toBe(false);
+  streams[0]!.send(2, "late A");
+  streams[1]!.send(1, "B");
+  await vi.waitFor(() => expect(c.getSnapshot().output).toBe("B"));
+  expect(c.getSnapshot().inputReady).toBe(true);
+  c.select(first!);
+  expect(c.getSnapshot()).toMatchObject({
+    preview: "A",
+    output: "",
+    dialog: null,
+    inputReady: false,
+  });
+  expect(state.submissions).toBe(0);
+  expect(requests).toEqual([
+    "agents",
+    "screen-stream",
+    "previews",
+    "screen-stream",
+  ]);
+  c.suspendScreens();
+});
+
+it("falls back on a broken stream and reconnects without replaying a write", async () => {
+  const { c, signal, streams, state, requests } = await streamingSession();
+  streams[0]!.send(1, "live");
+  await vi.waitFor(() => expect(c.getSnapshot().inputReady).toBe(true));
+  streams[0]!.close();
+  await vi.waitFor(() => expect(c.getSnapshot().output).toBe(state.screen));
+  expect(requests).toContain("output");
+  expect(state.submissions).toBe(0);
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(Date.now() + 16000);
+    await c.sync(signal);
+    expect(streams.length).toBe(2);
+    expect(c.getSnapshot().inputReady).toBe(false);
+    c.suspendScreens();
+    expect(streams[1]!.signal.aborted).toBe(true);
   } finally {
     vi.useRealTimers();
   }

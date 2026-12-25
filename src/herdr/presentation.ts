@@ -62,6 +62,22 @@ export function titleOf(agent: HerdrAgent) {
   );
 }
 
+// Use the full snapshot so filtering to a single match doesn't hide its address.
+export function sameNameTerminals(agents: readonly HerdrAgent[]) {
+  const first = new Map<string, string>();
+  const duplicates = new Set<string>();
+  for (const agent of agents) {
+    const key = JSON.stringify([machineOf(agent), titleOf(agent)]);
+    const id = first.get(key);
+    if (id === undefined) first.set(key, agent.terminal_id);
+    else {
+      duplicates.add(id);
+      duplicates.add(agent.terminal_id);
+    }
+  }
+  return duplicates;
+}
+
 export function boardSections(
   agents: readonly HerdrAgent[],
   machine: string,
@@ -83,6 +99,7 @@ export function boardSections(
                 agent.title,
                 agent.agent,
                 agent.pane_id,
+                machineOf(agent),
                 backendName(agent),
               ]
                 .join(" ")
@@ -96,6 +113,29 @@ export function boardSections(
         ),
     }))
     .filter((section) => section.data.length > 0);
+}
+
+// The first encounter determines group order, so machines needing attention
+// come first and the existing status/pin ordering survives within each group.
+export function machineSections(
+  sections: ReturnType<typeof boardSections>,
+  collapsed: ReadonlySet<string>,
+) {
+  const groups = new Map<string, HerdrAgent[]>();
+  for (const { data } of sections) {
+    for (const agent of data) {
+      const name = machineOf(agent);
+      const group = groups.get(name);
+      if (group) group.push(agent);
+      else groups.set(name, [agent]);
+    }
+  }
+  return Array.from(groups, ([key, agents]) => ({
+    key,
+    count: agents.length,
+    pending: agents.filter((agent) => agent.agent_status === "blocked").length,
+    data: collapsed.has(key) ? [] : agents,
+  }));
 }
 
 export function machinesOf(snapshot: HerdrSnapshot | null) {

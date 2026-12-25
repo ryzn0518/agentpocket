@@ -1,11 +1,5 @@
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { SwipeModal } from "./BackSwipeArea.tsx";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { themedStyles } from "./AppTheme.tsx";
 export function SessionMenu({
@@ -26,7 +20,12 @@ export function SessionMenu({
 }) {
   const { styles } = useStyles();
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <SwipeModal
+      visible
+      transparent
+      animationType="slide"
+      onRequestClose={onClose}
+    >
       <View style={styles.overlay}>
         <Pressable
           accessibilityRole="button"
@@ -100,7 +99,7 @@ export function SessionMenu({
           </ScrollView>
         </SafeAreaView>
       </View>
-    </Modal>
+    </SwipeModal>
   );
 }
 const useStyles = themedStyles((colors) =>

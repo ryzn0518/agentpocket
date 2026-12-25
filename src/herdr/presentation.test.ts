@@ -3,6 +3,8 @@ import type { HerdrAgent } from "./contracts.ts";
 import {
   boardSections,
   machinesOf,
+  machineSections,
+  sameNameTerminals,
   sessionCapabilities,
 } from "./presentation.ts";
 import { parseAnsi } from "../vendor/collie/ansi.ts";
@@ -47,6 +49,19 @@ it("keeps local and hc machine terminals distinct and sorts by attention", () =>
       new Set(["remote/t1"]),
     )[0]?.data.map((item) => item.pane_id),
   ).toEqual(["remote/t1", "t1"]);
+});
+
+it("distinguishes identically named sessions only within the same machine", () => {
+  const agents = [
+    agent("t1", "idle"),
+    agent("dev/t1", "working"),
+    agent("dev/t2", "done"),
+    agent("dev/t3", "blocked"),
+    { ...agent("dev/t4", "done"), name: "Docs" },
+  ];
+  expect(sameNameTerminals(agents)).toEqual(
+    new Set(["dev/t1", "dev/t2", "dev/t3"]),
+  );
 });
 
 it("keeps unreachable and empty machines even when they have no terminals", () => {
@@ -105,4 +120,38 @@ it("searches by backend and isolates features without breaking older gateways", 
   expect(
     sessionCapabilities({ selected: agent("t1", "idle"), snapshot }),
   ).toEqual(snapshot.capabilities);
+});
+
+it("groups by full machine path, keeping attention and pinned order", () => {
+  const board = boardSections(
+    [
+      agent("t1", "done"),
+      agent("lab/dev/t1", "idle"),
+      agent("lab/dev/t2", "blocked"),
+      agent("lab/dev/t3", "idle"),
+      agent("dev/t1", "working"),
+    ],
+    "全部",
+    "",
+    new Set(["lab/dev/t3"]),
+  );
+  const groups = machineSections(board, new Set());
+  expect(groups.map(({ key }) => key)).toEqual(["lab/dev", "dev", "本机"]);
+  expect(groups[0]?.data.map((a) => a.pane_id)).toEqual([
+    "lab/dev/t2",
+    "lab/dev/t3",
+    "lab/dev/t1",
+  ]);
+  expect(machineSections(board, new Set(["lab/dev"]))[0]).toEqual({
+    key: "lab/dev",
+    count: 3,
+    pending: 1,
+    data: [],
+  });
+  expect(board[0]?.data).toHaveLength(1);
+});
+
+it("matches the displayed local machine name in search", () => {
+  const agents = [agent("t1", "idle"), agent("dev/t1", "idle")];
+  expect(boardSections(agents, "全部", "本机")[0]?.data).toEqual([agents[0]]);
 });

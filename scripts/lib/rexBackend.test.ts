@@ -168,6 +168,7 @@ it("authenticates, limits Rex routes and deduplicates both successful and uncert
   const snapshot = await (await api("agents")).json();
   expect(snapshot.capabilities.sort()).toEqual([
     "rex-v1",
+    "screen-stream-v1",
     "terminal-history-v1",
     "terminal-input-v1",
   ]);
@@ -178,6 +179,20 @@ it("authenticates, limits Rex routes and deduplicates both successful and uncert
     terminal_id: snapshot.agents[0].terminal_id,
     pane_id: id,
   };
+  state.head = { content: "live Rex", eof: true };
+  const response = await api("screen-stream?" + new URLSearchParams(target));
+  const reader = response.body!.getReader();
+  try {
+    const { value } = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(value))).toEqual({
+      ...target,
+      seq: 1,
+      text: "live Rex",
+    });
+  } finally {
+    await reader.cancel();
+  }
+  expect(writes).toHaveLength(0);
   const body = { ...target, request_id: "a", text: "hello --help" };
   expect(
     (

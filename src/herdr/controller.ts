@@ -1,3 +1,4 @@
+import { screenStream, type Screen } from "./screenStream.ts";
 import { sessionCapabilities } from "./presentation.ts";
 import * as Schema from "effect/Schema";
 import { delay } from "./delay.ts";
@@ -44,6 +45,7 @@ interface State {
   snapshot: HerdrSnapshot | null;
   selected: HerdrAgent | null;
   output: string;
+  preview: string;
   // Live output and dialogs always come from a screen-only read.
   context: string;
   history: string | null;
@@ -81,6 +83,7 @@ const initialState: State = {
   snapshot: null,
   selected: null,
   output: "",
+  preview: "",
   ...emptyScrollback,
   dialog: null,
   menu: null,
@@ -91,7 +94,255 @@ const initialState: State = {
   error: null,
 };
 
+function address(agent: HerdrAgent) {
+  return JSON.stringify([
+    agent.backend,
+    agent.terminal_id,
+    agent.pane_id,
+    agent.agent,
+  ]);
+}
+function readScreen(
+  client: HerdrClient,
+  agent: HerdrAgent,
+  signal: AbortSignal,
+) {
+  return client.output(agent, signal).then(
+    (output) => ({ output }),
+    (error: unknown) => ({ error }),
+  );
+}
+
 export class HerdrController {
+  private opening: number | null = null;
+  // RAM only. Never cache actionable dialogs, menu IDs or keys.
+  private frames = new Map<string, { text: string; expires: number }>();
+  private subscription: AbortController | null = null;
+  private warming: AbortController | null = null;
+  private retryStreamAt = 0;
+  private recovery: AbortController | null = null;
+  get following() {
+    return this.subscription !== null;
+  }
+  suspendScreens() {
+    this.pauseScreens();
+    if (this.state.selected)
+      this.update({ inputReady: false, dialog: null, menu: null });
+  }
+  private pauseScreens() {
+    this.recovery?.abort();
+    this.recovery = null;
+    this.warming?.abort();
+    this.warming = null;
+    this.subscription?.abort();
+    this.subscription = null;
+  }
+  private remember(key: string, text: string) {
+    this.frames.delete(key);
+    if (!text.trim() || this.state.pending) return;
+    this.frames.set(key, {
+      text: text.slice(-32768),
+      expires: Date.now() + 15 * 60_000,
+    });
+    if (this.frames.size > 24)
+      this.frames.delete(this.frames.keys().next().value!);
+  }
+  private warmScreens(client: HerdrClient, snapshot: HerdrSnapshot) {
+    if (
+      this.warming ||
+      this.state.busy ||
+      this.state.pending ||
+      !snapshot.capabilities?.includes(screenStream)
+    )
+      return;
+    const selected = this.state.selected;
+    // Bound the working set before checking the cache. Otherwise a large
+    // roster evicts recent screens in a continuous prefetch loop.
+    const targets = snapshot.agents
+      .filter(
+        (a) =>
+          a.agent &&
+          a.terminal_id !== selected?.terminal_id &&
+          (!selected || a.agent_status === "blocked"),
+      )
+      .sort(
+        (a, b) =>
+          Number(b.agent_status === "blocked") -
+          Number(a.agent_status === "blocked"),
+      )
+      .slice(0, 8)
+      .filter((a) => !this.frames.has(address(a)))
+      .slice(0, 4);
+    if (!targets.length) return;
+    const request = new AbortController();
+    this.warming = request;
+    void client
+      .previews(
+        {
+          gateway_id: snapshot.gateway_id,
+          targets: targets.map(({ terminal_id, pane_id }) => ({
+            terminal_id,
+            pane_id,
+          })),
+        },
+        request.signal,
+      )
+      .then((reply) => {
+        const current = this.state.snapshot;
+        if (
+          request.signal.aborted ||
+          current?.gateway_id !== snapshot.gateway_id ||
+          reply.gateway_id !== snapshot.gateway_id
+        )
+          return;
+        for (const frame of reply.frames) {
+          const agent = targets.find(
+            (a) =>
+              a.terminal_id === frame.terminal_id &&
+              a.pane_id === frame.pane_id,
+          );
+          if (
+            !agent ||
+            !current.agents.some((a) => address(a) === address(agent))
+          )
+            continue;
+          const key = address(agent);
+          if (!this.frames.has(key)) this.remember(key, frame.text);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (this.warming === request) this.warming = null;
+      });
+  }
+
+  private follow(client: HerdrClient, agent: HerdrAgent, gateway: string) {
+    const request = new AbortController();
+    this.subscription = request;
+    this.update({ inputReady: false, dialog: null, menu: null });
+    const current = () =>
+      this.subscription === request &&
+      this.state.snapshot?.gateway_id === gateway &&
+      this.state.selected &&
+      address(this.state.selected) === address(agent);
+    const disconnected = () => {
+      if (!current()) return;
+      this.subscription = null;
+      this.recovery = request;
+      this.retryStreamAt = Date.now() + 15000;
+      this.update({
+        inputReady: false,
+        dialog: null,
+        menu: null,
+        phase: "offline",
+        error: "正在重新连接窗口…",
+      });
+      void this.syncAfterChange(request.signal);
+    };
+    void client
+      .follow(gateway, agent, request.signal, (output) => {
+        if (!current()) return;
+        this.publish(agent, output);
+      })
+      .then(disconnected, disconnected);
+  }
+  private preparing: {
+    key: string;
+    request: AbortController;
+    screen: ReturnType<typeof readScreen>;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  cancelPreparation() {
+    if (this.preparing) {
+      clearTimeout(this.preparing.timer);
+      this.preparing.request.abort();
+      this.preparing = null;
+    }
+  }
+  // Overlap the screen read with the finger-down gesture. Only a committed
+  // selection can use it, after verifying the gateway identity.
+  prepare(agent: HerdrAgent) {
+    if (this.preparing?.key === address(agent)) return;
+    this.cancelPreparation();
+    const { connection, phase, busy, snapshot, selected } = this.state;
+    if (
+      !connection ||
+      phase !== "ready" ||
+      busy ||
+      selected?.terminal_id === agent.terminal_id ||
+      snapshot?.capabilities?.includes(screenStream) ||
+      !snapshot?.agents.includes(agent)
+    )
+      return;
+    const request = new AbortController();
+    const screen = readScreen(
+      new HerdrClient(connection, this.ports.fetch),
+      agent,
+      request.signal,
+    );
+    // Discard a failed speculative read before the tap is committed. Once
+    // handed off, use the normal timeout instead of retrying it a second time.
+    void screen.then((result) => {
+      if ("error" in result && this.preparing?.request === request)
+        this.cancelPreparation();
+    });
+    this.preparing = {
+      key: address(agent),
+      request,
+      screen,
+      timer: setTimeout(() => this.cancelPreparation(), 900),
+    };
+  }
+  private screen(client: HerdrClient, agent: HerdrAgent, signal: AbortSignal) {
+    const warm = this.preparing;
+    if (!warm || warm.key !== address(agent))
+      return readScreen(client, agent, signal);
+    this.preparing = null;
+    clearTimeout(warm.timer);
+    const cancel = () => warm.request.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    return warm.screen.finally(() =>
+      signal.removeEventListener("abort", cancel),
+    );
+  }
+
+  // A stalled connection shouldn't cost a full 15 s on the first frame.
+  // Race at most one more GET, never a write, history read or background poll.
+  private async firstScreen(
+    client: HerdrClient,
+    agent: HerdrAgent,
+    signal: AbortSignal,
+  ) {
+    const generation = this.generation;
+    const reads = new AbortController();
+    const cancel = () => reads.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const first = this.screen(client, agent, reads.signal);
+      const early = await Promise.race([first, delay(5000, reads.signal)]);
+      if (reads.signal.aborted || generation !== this.generation) return first;
+      if (early) {
+        // A broken keep-alive connection can also fail immediately. Never
+        // repeat a gateway refusal or a response that failed validation.
+        if ("error" in early && early.error instanceof TypeError)
+          return readScreen(client, agent, signal);
+        return early;
+      }
+      const second = readScreen(client, agent, reads.signal);
+      return await Promise.race([
+        first,
+        second.then((result) =>
+          "error" in result && !(result.error instanceof HerdrRequestError)
+            ? first
+            : result,
+        ),
+      ]);
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      cancel();
+    }
+  }
+
   private state = initialState;
   private readonly listeners = new Set<() => void>();
   private generation = 0;
@@ -201,6 +452,10 @@ export class HerdrController {
   ) {
     if (this.state.busy || signal.aborted) return false;
     const generation = ++this.generation;
+    this.pauseScreens();
+    this.retryStreamAt = 0;
+    this.cancelPreparation();
+    this.frames.clear();
     this.update({ busy: true, error: null, loadingHistory: false });
     try {
       const raw = await this.ports.secrets.read(connectionKey);
@@ -246,9 +501,29 @@ export class HerdrController {
   }
   select(agent: HerdrAgent | null) {
     if (this.state.busy) return;
+    if (
+      agent &&
+      this.state.selected &&
+      address(agent) === address(this.state.selected)
+    )
+      return;
     ++this.generation;
+    this.pauseScreens();
+    const key = agent && address(agent);
+    this.opening =
+      agent &&
+      this.state.phase === "ready" &&
+      this.state.snapshot?.agents.includes(agent)
+        ? this.generation
+        : null;
+    if (this.preparing?.key !== key) this.cancelPreparation();
+    const frame = key ? this.frames.get(key) : undefined;
     this.update({
       selected: agent,
+      preview:
+        frame && frame.expires > Date.now() && !this.state.pending
+          ? frame.text
+          : "",
       output: "",
       ...emptyScrollback,
       dialog: null,
@@ -274,28 +549,64 @@ export class HerdrController {
     try {
       const client = new HerdrClient(connection, this.ports.fetch);
       const { selected: previous, snapshot: last } = this.state;
-      // Both reads validate the full terminal address. Start them together, but
-      // never publish a speculative screen for a removed pane or a new gateway.
-      const facts = client.agents(signal);
-      const screen = previous
-        ? client.output(previous, signal).then(
-            (output) => ({ output }),
-            (error: unknown) => ({ error }),
-          )
-        : null;
-      const fresh = await facts;
+      // /output already verifies the full address and process identity on
+      // both backends. On entry check the gateway without scanning every
+      // machine. Normal polls and events still refresh the complete roster.
+      let screen: ReturnType<typeof readScreen> | null;
+      let fresh: HerdrSnapshot;
+      if (
+        previous &&
+        last?.capabilities?.includes(screenStream) &&
+        Date.now() >= this.retryStreamAt &&
+        last.agents.some((a) => address(a) === address(previous))
+      ) {
+        if (!this.subscription) {
+          this.opening = null;
+          this.follow(client, previous, last.gateway_id);
+          this.warmScreens(client, last);
+          return;
+        }
+        // The live stream owns the screen. Events only refresh the roster.
+        screen = null;
+        fresh = await client.agents(signal);
+      } else if (this.opening === generation && previous && last) {
+        screen = this.firstScreen(client, previous, signal);
+        const health = await client.health(signal).catch(() => null);
+        if (!current()) return;
+        const verified =
+          health?.gateway_id === last.gateway_id && "output" in (await screen);
+        if (!current()) return;
+        this.opening = null;
+        // A legacy gateway or vanished process needs an authoritative lookup.
+        fresh = verified ? last : await client.agents(signal);
+      } else {
+        const facts = client.agents(signal);
+        screen = previous ? this.screen(client, previous, signal) : null;
+        fresh = await facts;
+      }
       if (!current()) return;
       const snapshot = last && sameSnapshot(last, fresh) ? last : fresh;
       const selected = previous
         ? (snapshot.agents.find(
             (agent) =>
               agent.pane_id === previous.pane_id &&
-              agent.terminal_id === previous.terminal_id,
+              agent.terminal_id === previous.terminal_id &&
+              agent.backend === previous.backend,
           ) ?? null)
         : null;
       const reset =
         (previous && !selected) || snapshot.gateway_id !== last?.gateway_id;
-      if (reset) ++this.historyRequest;
+      if (reset) {
+        ++this.historyRequest;
+        this.pauseScreens();
+        this.frames.clear();
+        this.cancelPreparation();
+      } else if (this.frames.size) {
+        const valid = new Set(snapshot.agents.map(address));
+        for (const [key, frame] of this.frames)
+          if (!valid.has(key) || frame.expires <= Date.now())
+            this.frames.delete(key);
+      }
       this.update({
         snapshot,
         selected,
@@ -305,45 +616,29 @@ export class HerdrController {
           ? {
               ...emptyScrollback,
               output: "",
+              preview: "",
               dialog: null,
               menu: null,
               inputReady: false,
             }
           : {}),
       });
-      if (!selected || !screen || !current()) return;
+      if (!current()) return;
+      this.warmScreens(client, snapshot);
+      if (reset && selected && !screen) {
+        this.queuedSync = signal;
+        return;
+      }
+      if (!selected || !screen) return;
       const result = reset
         ? { output: await client.output(selected, signal) }
         : await screen;
       if ("error" in result) throw result.error;
       const { output } = result;
       if (!current()) return;
-      const {
-        output: oldText,
-        context,
-        history,
-        historyChanged,
-        dialog,
-        menu,
-      } = this.state;
-      const changed = oldText !== output.text;
-      const sameTop =
-        !context ||
-        !changed ||
-        oldText.split("\n", 3).join("\n") ===
-          output.text.split("\n", 3).join("\n");
-      const nextDialog = output.dialog ?? null;
-      const nextMenu = output.menu ?? null;
-      this.update({
-        output: output.text,
-        context: sameTop ? context : "",
-        dialog: sameDialog(dialog, nextDialog) ? dialog : nextDialog,
-        menu: sameMenu(menu, nextMenu) ? menu : nextMenu,
-        inputReady: history === null,
-        historyChanged: history !== null && (historyChanged || changed),
-      });
+      this.publish(selected, output);
     } catch (error) {
-      if (current()) {
+      if (current() && !this.subscription) {
         this.update({ phase: "offline", inputReady: false });
         this.fail(error);
       }
@@ -355,6 +650,36 @@ export class HerdrController {
         if (queued && !queued.aborted) await this.sync(queued);
       }
     }
+  }
+  private publish(selected: HerdrAgent, output: Screen) {
+    const {
+      output: oldText,
+      context,
+      history,
+      historyChanged,
+      dialog,
+      menu,
+    } = this.state;
+    const changed = oldText !== output.text;
+    const sameTop =
+      !context ||
+      !changed ||
+      oldText.split("\n", 3).join("\n") ===
+        output.text.split("\n", 3).join("\n");
+    const nextDialog = output.dialog ?? null;
+    const nextMenu = output.menu ?? null;
+    this.remember(address(selected), output.text);
+    this.update({
+      phase: "ready",
+      error: null,
+      preview: "",
+      output: output.text,
+      context: sameTop ? context : "",
+      dialog: sameDialog(dialog, nextDialog) ? dialog : nextDialog,
+      menu: sameMenu(menu, nextMenu) ? menu : nextMenu,
+      inputReady: history === null,
+      historyChanged: history !== null && (historyChanged || changed),
+    });
   }
   async syncAfterChange(signal: AbortSignal, debounceMs = 0) {
     // A poll started after the event covers it. An older in-flight read
@@ -578,6 +903,8 @@ export class HerdrController {
   }
   returnToLive() {
     if (this.state.history === null) return;
+    this.pauseScreens();
+    ++this.generation;
     ++this.historyRequest;
     this.update({
       ...emptyScrollback,
@@ -605,6 +932,25 @@ export class HerdrController {
     )
       return false;
     return this.perform({ kind: "answer", dialogID, optionID }, signal);
+  }
+  async confirmRule(
+    dialogID: string,
+    optionID: string,
+    label: string,
+    signal: AbortSignal,
+  ) {
+    const { dialog } = this.state;
+    if (
+      dialog?.id !== dialogID ||
+      dialog.family !== "permission" ||
+      dialog.options.some((o) => o.id === optionID) ||
+      !dialog.rules?.some((r) => r.id === optionID && r.label === label)
+    )
+      return false;
+    return this.perform(
+      { kind: "answer", dialogID, optionID, confirmedRule: label },
+      signal,
+    );
   }
   async menuAction(
     menuID: string,
@@ -716,7 +1062,12 @@ export class HerdrController {
       | { kind: "prompt"; text: string; attachments: readonly string[] }
       | { kind: "input"; text: string }
       | { kind: "keys"; keys: readonly HerdrKey[] }
-      | { kind: "answer"; dialogID: string; optionID: string }
+      | {
+          kind: "answer";
+          dialogID: string;
+          optionID: string;
+          confirmedRule?: string;
+        }
       | { kind: "menu"; menuID: string; choice: HerdrMenuInput["choice"] },
     signal: AbortSignal,
   ) {
@@ -728,6 +1079,9 @@ export class HerdrController {
       !snapshot ||
       !selected ||
       pending ||
+      this.state.preview ||
+      (snapshot.capabilities?.includes(screenStream) &&
+        !this.state.inputReady) ||
       this.state.history !== null ||
       this.state.loadingHistory ||
       busy ||
@@ -761,6 +1115,9 @@ export class HerdrController {
       return false;
     }
     const generation = ++this.generation;
+    this.pauseScreens();
+    this.frames.delete(address(selected));
+    this.cancelPreparation();
     this.update({ busy: true, inputReady: false, error: null });
     try {
       const requestID = this.ports.newID();
@@ -786,6 +1143,9 @@ export class HerdrController {
                   ...target,
                   dialog_id: action.dialogID,
                   option_id: action.optionID,
+                  ...(action.confirmedRule !== undefined
+                    ? { confirmed_rule: action.confirmedRule }
+                    : {}),
                 },
                 signal,
               )

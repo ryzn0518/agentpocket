@@ -45,6 +45,9 @@ export const HerdrDialog = Schema.Struct({
   family: Schema.Literals(["permission", "select", "trust", "plan"]),
   question: Schema.String,
   subject: Schema.String,
+  rules: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String })),
+  ),
   options: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -113,6 +116,7 @@ export const HerdrAnswer = Schema.Struct({
   terminal_id: Schema.String,
   dialog_id: Schema.String,
   option_id: Schema.String,
+  confirmed_rule: Schema.optionalKey(Schema.String),
 });
 export type HerdrAnswer = typeof HerdrAnswer.Type;
 

@@ -1,0 +1,13 @@
+  Would you like to send input to the existing terminal?
+
+  Environment: local
+
+  Reason: Send input to an existing terminal. This terminal was launched outside the sandbox, bypassing any managed network
+  proxy. The cwd is its launch directory; the terminal's current directory and state may have changed.
+
+  Input: "{\n  set -eu\n  git status -sb\n  git rev-parse --short HEAD\n  printf \"%s\\n\" \"$BUILD_ID\"\n  ls -lt \"$HOME/projects/demo/releases\" | head -12\n  docker image ls --format \"{{.Repository}}:{{.Tag}}\"\n  docker ps --format \"{{.Names}}\\t{{.Status}}\"\n  echo \"DONE\"\n}\n"
+
+› 1. Yes, proceed (y)
+  2. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

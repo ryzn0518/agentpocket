@@ -41,10 +41,12 @@ The app uses HTTP over NetBird. Your agents keep running in their existing sessi
 - Follow live terminal output and scroll back up to 1,000 lines.
 - Switch between reader and terminal views, with code blocks, tool output, and unified diffs.
 - Respond to recognized approval prompts, questions, and single-choice menus from Codex, Claude, and other agents.
+- For supported Codex prompts, tap a numbered choice. Remembering a rule requires a second confirmation showing its scope. With older gateways, use the terminal for this choice.
 - Navigate supported terminal menus, including some multi-select menus. Model selection stays in Herdr's terminal.
 - Send messages, type directly into a terminal, and use common terminal keys.
 - Attach images and view, save, or share images from session output.
-- Receive updates through Core events, with polling when the event stream disconnects.
+- Read a cached preview while a session reconnects. Only a live screen enables input or approvals. The phone keeps text previews for up to 24 sessions in memory for 15 minutes.
+- Gateway 0.1.3 adds priority previews for waiting sessions and streams screen changes. A new stream starts with a complete screen. Older gateways and interrupted streams fall back to polling.
 - Check the terminal before retrying an action whose delivery the app couldn't confirm. The app never resends it automatically.
 - Keep drafts, pending attachments, and color preferences separate for each session.
 - Install and manage the gateway as a background service and pair by QR code.
