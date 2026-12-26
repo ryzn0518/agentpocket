@@ -41,7 +41,13 @@ export function terminalLines(text: Screen, columns: number | null) {
 
 type TerminalBlock =
   | { kind: "image"; path: string; preview: boolean }
-  | { kind: "text"; segments: AnsiSegment[]; band?: TerminalBand }
+  | {
+      kind: "text";
+      segments: AnsiSegment[];
+      band?: TerminalBand;
+      promptStart?: boolean;
+      separator?: boolean;
+    }
   | NonNullable<ReturnType<typeof readRule>>
   | NonNullable<ReturnType<typeof readTable>>
   | NonNullable<ReturnType<typeof readCard>>;
@@ -54,6 +60,7 @@ export function terminalBlocks(
   showImages = false,
   literal = false,
   compact = false,
+  promptRows?: number,
 ) {
   const blocks: TerminalBlock[] = [];
   let paragraph: AnsiSegment[] = [];
@@ -77,6 +84,7 @@ export function terminalBlocks(
   const lines = terminalLines(text, columns);
   const values = lines.map(lineText);
   const rows = highlightRows(lines, values);
+  const promptStart = literal && promptRows ? lines.length - promptRows : -1;
   // Anchor each picture to its last mention, never to the live prompt.
   // Scan backwards so prepending history cannot displace a newer preview.
   const pictures: { row: number; path: string }[] = [];
@@ -100,6 +108,11 @@ export function terminalBlocks(
   let count = 0;
   let blank = false;
   for (let i = 0; i < rows.length; i++) {
+    // Claude draws screen-wide Unicode separators around the command.
+    // In reading mode render each as one line. Keep ASCII, diffs and
+    // labelled lines verbatim, and leave the raw terminal untouched.
+    const separator =
+      literal && columns !== null && /^\s*([─╌┄])\1{11,}\s*$/u.test(values[i]!);
     // A permission prompt may itself contain code fences, diffs, or tables.
     // Do not collapse any of its rows into a preview card.
     if (!literal && columns !== null) {
@@ -138,12 +151,21 @@ export function terminalBlocks(
     }
     if (
       !count ||
+      i === promptStart ||
+      separator ||
       count >= 48 ||
       previous?.kind !== "text" ||
+      previous.separator ||
       previous.band !== line.band
     ) {
       paragraph = [];
-      blocks.push({ kind: "text", segments: paragraph, band: line.band });
+      blocks.push({
+        kind: "text",
+        segments: paragraph,
+        band: line.band,
+        ...(i === promptStart ? { promptStart: true } : {}),
+        ...(separator ? { separator: true } : {}),
+      });
       count = 0;
     } else append({ text: "\n", style: {}, muted: false });
     count++;

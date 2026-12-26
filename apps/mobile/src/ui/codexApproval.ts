@@ -82,12 +82,12 @@ export function codexApproval(
   return {
     rules,
     input,
+    promptRows: rows.length - start,
     title: input ? "发送终端输入" : edit ? "修改文件" : "执行命令",
     allow,
     deny,
   };
 }
-export type CodexApproval = NonNullable<ReturnType<typeof codexApproval>>;
 
 // A legacy gateway has no dialog ID for terminal input. A local parse can
 // improve readability but must never create actionable answers.

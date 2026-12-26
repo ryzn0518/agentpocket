@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -75,6 +76,7 @@ export const TerminalOutput = memo(function TerminalOutput({
   wrap = true,
   conversation = false,
   permissionID,
+  promptRows,
   history,
   onFont,
   onImage,
@@ -88,6 +90,7 @@ export const TerminalOutput = memo(function TerminalOutput({
   wrap?: boolean;
   conversation?: boolean;
   permissionID?: string;
+  promptRows?: number;
   onFont?(size: number): void;
   onImage?(path: string, image?: SessionImage): void;
   imageLoader?(path: string, signal: AbortSignal): Promise<SessionImage>;
@@ -119,6 +122,25 @@ export const TerminalOutput = memo(function TerminalOutput({
   const viewport = useRef({ height: 0, content: 0, y: 0 });
   const dragging = useRef(false);
   const following = useRef(!reading);
+  const prompt = useRef<{ id: string; y: number } | null>(null);
+  // Keep the whole terminal scrollable. For a prompt taller than the phone,
+  // land on the question and command instead of just the final choices.
+  const bottom = useCallback(() => {
+    const target = prompt.current;
+    if (
+      target &&
+      target.id === permissionID &&
+      !reading &&
+      promptRows &&
+      wrap
+    ) {
+      const { height, content } = viewport.current;
+      const y = Math.max(0, Math.min(target.y - 6, content - height));
+      scroll.current?.scrollTo({ y, animated: false });
+    } else {
+      scroll.current?.scrollToEnd({ animated: false });
+    }
+  }, [permissionID, promptRows, reading, wrap]);
   const lastText = useRef(text);
   const [limit, setLimit] = useState(batchSize);
   const previousFirst = useRef(0);
@@ -143,8 +165,18 @@ export const TerminalOutput = memo(function TerminalOutput({
         Boolean(onImage),
         permission,
         conversation,
+        reading || !wrap ? undefined : promptRows,
       ),
-    [parsed, columns, Boolean(onImage), permission, conversation],
+    [
+      parsed,
+      columns,
+      Boolean(onImage),
+      permission,
+      conversation,
+      reading,
+      wrap,
+      promptRows,
+    ],
   );
   const windowSize =
     history && (reading || !permission)
@@ -342,7 +374,18 @@ export const TerminalOutput = memo(function TerminalOutput({
         !/\S(?: {3,}|\t)\S/.test(segments.map((s) => s.text).join(""));
       return (
         <View
-          key={i}
+          key={block.promptStart ? `prompt:${permissionID}` : i}
+          onLayout={
+            block.promptStart && permissionID
+              ? (event) => {
+                  prompt.current = {
+                    id: permissionID,
+                    y: event.nativeEvent.layout.y,
+                  };
+                  if (following.current) bottom();
+                }
+              : undefined
+          }
           style={[
             styles.rows,
             prose && styles.reply,
@@ -357,6 +400,8 @@ export const TerminalOutput = memo(function TerminalOutput({
           ) : null}
           <Text
             selectable
+            numberOfLines={block.separator ? 1 : undefined}
+            ellipsizeMode={block.separator ? "clip" : undefined}
             style={
               prose
                 ? {
@@ -388,13 +433,14 @@ export const TerminalOutput = memo(function TerminalOutput({
     onHold,
     onImage,
     imageLoader,
+    bottom,
+    permissionID,
   ]);
 
-  const bottom = () => scroll.current?.scrollToEnd({ animated: false });
   useEffect(() => {
     following.current = !reading;
     if (!reading) bottom();
-  }, [reading, permissionID]);
+  }, [bottom, reading]);
   useEffect(() => {
     const followKeyboard = () => {
       if (following.current) bottom();
@@ -405,7 +451,7 @@ export const TerminalOutput = memo(function TerminalOutput({
       show.remove();
       hide.remove();
     };
-  }, []);
+  }, [bottom]);
   const finishPinch = () => {
     if (pinch.current.distance) onFont?.(pinch.current.next);
     pinch.current.distance = 0;
@@ -509,25 +555,27 @@ export const TerminalOutput = memo(function TerminalOutput({
           },
         }) => {
           const view = viewport.current;
-          if (height !== view.height && following.current) bottom();
+          const previousHeight = view.height;
           view.height = height;
+          if (height !== previousHeight && following.current) bottom();
         }}
         onContentSizeChange={(_, height) => {
           const view = viewport.current;
+          const previousHeight = view.content;
+          view.content = height;
           // Extra rows are prepended, so compensate by their measured height,
           // including every wrapped line, instead of counting terminal rows.
           if (following.current) bottom();
           else if (
-            view.content &&
-            height > view.content &&
+            previousHeight &&
+            height > previousHeight &&
             (first < previousFirst.current ||
               (text !== lastText.current && text.endsWith(lastText.current)))
           ) {
-            view.y = Math.max(0, view.y) + height - view.content;
+            view.y = Math.max(0, view.y) + height - previousHeight;
             scroll.current?.scrollTo({ y: view.y, animated: false });
           }
           previousFirst.current = first;
-          view.content = height;
           lastText.current = text;
         }}
       >

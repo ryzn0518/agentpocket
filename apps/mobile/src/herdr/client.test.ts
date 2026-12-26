@@ -84,6 +84,113 @@ it.each([
   },
 );
 
+it.each(["headers", "body"] as const)(
+  "releases a stuck native %s promise on deadline and caller cancellation",
+  async (stage) => {
+    vi.useFakeTimers();
+    try {
+      for (const timedOut of [true, false]) {
+        const stalled = Promise.withResolvers<void>();
+        const lateBody = vi.fn(async () => {});
+        const json = vi.fn(async () => {
+          await stalled.promise;
+          return {};
+        });
+        const client = new HerdrClient(
+          { origin: "http://127.0.0.1", token: "fixture" },
+          async (url) => {
+            if (stage === "headers") await stalled.promise;
+            return {
+              ok: true,
+              status: 200,
+              url,
+              body: new ReadableStream({ cancel: lateBody }),
+              json,
+            };
+          },
+        );
+        const controller = new AbortController();
+        const result = vi.fn();
+        const request = client.agents(controller.signal).then(result, result);
+        await vi.advanceTimersByTimeAsync(0);
+        if (timedOut) await vi.advanceTimersByTimeAsync(15_000);
+        else controller.abort();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: timedOut ? "TimeoutError" : "AbortError",
+          }),
+        );
+        expect(vi.getTimerCount()).toBe(0);
+        stalled.resolve();
+        await request;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result).toHaveBeenCalledTimes(1);
+        if (stage === "headers") {
+          expect(json).not.toHaveBeenCalled();
+          expect(lateBody).toHaveBeenCalledOnce();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("does not start a cancelled request or wait for a stuck native stream reader to close", async () => {
+  vi.useFakeTimers();
+  try {
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const fetch = vi.fn(async (url: string) => ({
+      ok: true,
+      status: 200,
+      url,
+      json: async () => ({}),
+      body: {
+        getReader: () => ({
+          read: () => new Promise(() => {}),
+          cancel,
+        }),
+      } as unknown as ReadableStream<Uint8Array>,
+    }));
+    const client = new HerdrClient(
+      { origin: "http://127.0.0.1", token: "fixture" },
+      fetch,
+    );
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(client.agents(cancelled.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    const complete = vi.fn();
+    const frame = vi.fn();
+    const stream = client
+      .follow(
+        "hub",
+        {
+          pane_id: "lab/a",
+          terminal_id: "one",
+          name: null,
+          title: null,
+          agent: "codex",
+          agent_status: "working",
+        },
+        new AbortController().signal,
+        frame,
+      )
+      .then(complete, complete);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(complete).toHaveBeenCalledOnce();
+    expect(frame).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    await stream;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function storage() {
   const values = new Map<string, string>();
   return {
@@ -1109,7 +1216,7 @@ it.each([true, false])(
         },
       );
       const pending = c.sync(request.signal);
-      await vi.advanceTimersByTimeAsync(4999);
+      await vi.advanceTimersByTimeAsync(1499);
       expect(reads).toHaveLength(1);
       expect(c.getSnapshot().inputReady).toBe(false);
       if (leave) {
@@ -1127,6 +1234,51 @@ it.each([true, false])(
     } finally {
       vi.useRealTimers();
     }
+  },
+);
+
+it.each([
+  [401, "令牌"],
+  [409, "窗口已变化"],
+  [429, "Hub 正忙"],
+  [502, "终端服务"],
+] as const)(
+  "distinguishes a Hub %s from network loss and hides the payload",
+  async (status, hint) => {
+    let failed = true;
+    const { c, request, state } = await openingSession(
+      (fetch) => async (url, init) => {
+        if (failed && url.includes("/output?"))
+          return {
+            url,
+            ok: false,
+            status,
+            json: async () => ({ error: "private terminal details" }),
+          };
+        return fetch(url, init);
+      },
+    );
+    await c.sync(request.signal);
+    expect(c.getSnapshot()).toMatchObject({
+      phase: "offline",
+      inputReady: false,
+      dialog: null,
+    });
+    expect(c.getSnapshot().error).toContain(hint);
+    expect(c.getSnapshot().error).not.toContain("private");
+    const phases: string[] = [];
+    const off = c.subscribe(() => phases.push(c.getSnapshot().phase));
+    await c.sync(request.signal);
+    off();
+    expect(phases).not.toContain("ready");
+    failed = false;
+    await c.refresh(request.signal);
+    expect(c.getSnapshot()).toMatchObject({
+      phase: "ready",
+      inputReady: true,
+      error: null,
+      output: state.screen,
+    });
   },
 );
 
@@ -1200,10 +1352,49 @@ it("does not publish a prepared dialog until gateway identity is known", async (
   expect(state.submissions).toBe(0);
 });
 
+it("uses the roster if health stalls, withholding the prepared screen until identity is verified", async () => {
+  vi.useFakeTimers();
+  try {
+    const health = Promise.withResolvers<void>();
+    const roster = Promise.withResolvers<void>();
+    let scans = 0;
+    const { c, request, state } = await openingSession(
+      (fetch) => async (url, init) => {
+        if (url.endsWith("/health")) await health.promise;
+        if (url.endsWith("/agents") && ++scans > 1) await roster.promise;
+        return fetch(url, init);
+      },
+    );
+    const pending = c.sync(request.signal);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(scans).toBe(2);
+    expect(c.getSnapshot()).toMatchObject({
+      output: "",
+      inputReady: false,
+      dialog: null,
+    });
+    state.gateway = "replacement";
+    state.screen = "verified on the new host";
+    roster.resolve();
+    await pending;
+    health.resolve();
+    expect(c.getSnapshot()).toMatchObject({
+      output: state.screen,
+      inputReady: true,
+    });
+    expect(state.submissions).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 async function streamingSession(
   options: {
     waitForHeaders?: Promise<void>;
     waitForHealth?: Promise<void>;
+    waitForRoster?: Promise<void>;
+    captureRosterSignal?: (signal: AbortSignal) => void;
   } = {},
 ) {
   const { ports, state } = fixture();
@@ -1263,6 +1454,10 @@ async function streamingSession(
         };
       }
       if (path === "health") await options.waitForHealth;
+      if (path === "agents" && requests.length > 1 && options.waitForRoster) {
+        options.captureRosterSignal?.(init.signal);
+        await options.waitForRoster;
+      }
       const response = await ports.fetch(url, init);
       if (path !== "agents") return response;
       const roster =
@@ -1290,6 +1485,218 @@ async function streamingSession(
   await c.sync(signal);
   return { c, signal, streams, requests, state };
 }
+
+it("starts a stream on touch, but only commits frames for the selected destination", async () => {
+  vi.useFakeTimers();
+  try {
+    const { c, signal, streams, requests, state } = await streamingSession();
+    const [first, second] = c.getSnapshot().snapshot!.agents;
+    streams[0]!.send(1, "A");
+    await vi.advanceTimersByTimeAsync(0);
+    const previous = c.getSnapshot().dialog;
+    state.dialog = { ...state.dialog!, id: "dialog-b" };
+    c.prepare(second!);
+    c.prepare(second!);
+    expect(streams).toHaveLength(2);
+    streams[1]!.send(1, "B");
+    await vi.advanceTimersByTimeAsync(120);
+    expect(c.getSnapshot()).toMatchObject({
+      selected: first,
+      output: "A",
+      dialog: previous,
+    });
+    expect(await c.answer("dialog-b", "0", signal)).toBe(false);
+    c.select(second!);
+    expect(c.getSnapshot()).toMatchObject({ inputReady: false, dialog: null });
+    await c.sync(signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c.getSnapshot()).toMatchObject({
+      selected: second,
+      output: "B",
+      dialog: { id: "dialog-b" },
+      inputReady: true,
+    });
+    expect(requests.filter((r) => r === "screen-stream")).toHaveLength(2);
+    expect(streams[0]!.signal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(streams[1]!.signal.aborted).toBe(false);
+    c.suspendScreens();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.submissions).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("retires an uncommitted stream on a cancelled tap or timeout without affecting the open pane", async () => {
+  vi.useFakeTimers();
+  try {
+    const { c, streams, requests, state } = await streamingSession();
+    const second = c.getSnapshot().snapshot!.agents[1]!;
+    streams[0]!.send(1, "still active");
+    c.prepare(second);
+    expect(streams).toHaveLength(2);
+    c.cancelPreparation();
+    expect(streams[1]!.signal.aborted).toBe(true);
+    c.prepare(second);
+    streams[2]!.send(1, "never visible");
+    await vi.advanceTimersByTimeAsync(901);
+    expect(streams[2]!.signal.aborted).toBe(true);
+    expect(streams[0]!.signal.aborted).toBe(false);
+    expect(c.getSnapshot()).toMatchObject({
+      output: "still active",
+      inputReady: true,
+    });
+    expect(requests).not.toContain("output");
+    expect(state.submissions).toBe(0);
+    c.suspendScreens();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([true, false])(
+  "recovers the active pane even when a roster refresh hangs (had live output: %s)",
+  async (live) => {
+    vi.useFakeTimers();
+    try {
+      const roster = Promise.withResolvers<void>();
+      const scans: AbortSignal[] = [];
+      const { c, signal, streams, requests, state } = await streamingSession({
+        waitForRoster: roster.promise,
+        captureRosterSignal: (s) => scans.push(s),
+      });
+      if (live) streams[0]!.send(1, "before loss");
+      await vi.advanceTimersByTimeAsync(900);
+      const scan = c.syncAfterChange(signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(scans).toHaveLength(1);
+      if (live) streams[0]!.close();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(c.getSnapshot()).toMatchObject({
+        phase: "ready",
+        inputReady: true,
+        output: state.screen,
+        dialog: state.dialog,
+      });
+      expect(scans[0]!.aborted).toBe(true);
+      expect(requests.filter((p) => p === "output")).toHaveLength(1);
+      expect(requests.filter((p) => p === "health")).toHaveLength(1);
+      state.gateway = "retired";
+      roster.resolve();
+      await scan;
+      expect(c.getSnapshot().snapshot?.gateway_id).toBe("gateway-1");
+      expect(state.submissions).toBe(0);
+      c.suspendScreens();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("lets a pull-to-refresh replace an unresponsive poll without waiting for its timeout", async () => {
+  const { ports, state } = fixture();
+  const delayed = Promise.withResolvers<void>();
+  const requests: AbortSignal[] = [];
+  const c = new HerdrController({
+    ...ports,
+    fetch: async (url, init) => {
+      const response = await ports.fetch(url, init);
+      if (url.endsWith("/agents") && requests.push(init.signal) === 2) {
+        const prior = await response.json();
+        await delayed.promise;
+        return { ...response, json: async () => prior };
+      }
+      return response;
+    },
+  });
+  const signal = new AbortController().signal;
+  await c.connect("http://127.0.0.1", "device-token", signal);
+  c.select(null);
+  const stalePoll = c.sync(signal);
+  await vi.waitFor(() => expect(requests).toHaveLength(2));
+  state.gateway = "new-hub";
+  await c.refresh(signal);
+  expect(requests[1]!.aborted).toBe(true);
+  expect(requests).toHaveLength(3);
+  expect(signal.aborted).toBe(false);
+  expect(c.getSnapshot().snapshot?.gateway_id).toBe("new-hub");
+  delayed.resolve();
+  await stalePoll;
+  expect(c.getSnapshot().snapshot?.gateway_id).toBe("new-hub");
+  expect(state.submissions).toBe(0);
+});
+
+it("retires a manual screen read when backgrounded, including delayed approvals", async () => {
+  const { ports, state } = fixture();
+  const held = Promise.withResolvers<void>();
+  const captured: AbortSignal[] = [];
+  const c = new HerdrController({
+    ...ports,
+    fetch: async (url, init) => {
+      if (url.includes("/output?") && captured.push(init.signal) === 2)
+        await held.promise;
+      return ports.fetch(url, init);
+    },
+  });
+  const signal = new AbortController().signal;
+  await c.connect("http://127.0.0.1", "device-token", signal);
+  await c.sync(signal);
+  expect(c.getSnapshot().dialog).toEqual(state.dialog);
+  const refresh = c.refresh(signal);
+  expect(c.getSnapshot()).toMatchObject({ inputReady: false, dialog: null });
+  c.suspendScreens();
+  expect(captured[1]!.aborted).toBe(true);
+  held.resolve();
+  await refresh;
+  expect(c.getSnapshot()).toMatchObject({ inputReady: false, dialog: null });
+  expect(await c.answer("dialog-a", "0", signal)).toBe(false);
+  await c.sync(signal);
+  expect(c.getSnapshot()).toMatchObject({
+    inputReady: true,
+    dialog: state.dialog,
+  });
+  expect(state.submissions).toBe(0);
+});
+
+it("keeps a lost approval receipt pending across reconnect and ignores its late reply", async () => {
+  vi.useFakeTimers();
+  try {
+    const { ports, state } = fixture();
+    const receipt = Promise.withResolvers<void>();
+    const c = new HerdrController({
+      ...ports,
+      fetch: async (url, init) => {
+        const response = await ports.fetch(url, init);
+        if (url.endsWith("/answer")) await receipt.promise;
+        return response;
+      },
+    });
+    const signal = new AbortController().signal;
+    await c.connect("http://127.0.0.1", "device-token", signal);
+    await c.sync(signal);
+    const answer = c.answer("dialog-a", "0", signal);
+    await vi.advanceTimersByTimeAsync(1);
+    await c.refresh(signal);
+    expect(c.getSnapshot()).toMatchObject({ busy: true, pending: true });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(c.getSnapshot()).toMatchObject({ busy: false, pending: true });
+    expect(await answer).toBe(false);
+    await c.refresh(signal);
+    receipt.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c.getSnapshot().pending).toBe(true);
+    expect(await c.answer("dialog-a", "0", signal)).toBe(false);
+    expect(state.submissions).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("preloads blocked siblings, drops retired frames and enables approval only after the live stream arrives", async () => {
   const { c, signal, streams, state, requests } = await streamingSession();

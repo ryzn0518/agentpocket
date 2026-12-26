@@ -102,6 +102,29 @@ function address(agent: HerdrAgent) {
     agent.agent,
   ]);
 }
+
+// Sync failures can contain terminal data in a decoder error. Only display
+// a diagnosis supported by the HTTP response, never the response body.
+function syncError(error: unknown) {
+  if (error instanceof HerdrRequestError) {
+    switch (error.status) {
+      case 401:
+      case 403:
+        return "Hub 拒绝了连接。请在设置里检查令牌或重新扫码。";
+      case 409:
+        return "窗口已变化，请刷新会话列表。";
+      case 429:
+        return "Hub 正忙，稍后会自动重试。";
+      case 502:
+        return "已连上 Hub，请检查电脑上的终端服务。";
+      default:
+        return `Hub 暂时无法读取会话（HTTP ${error.status}）。`;
+    }
+  }
+  if (error instanceof Error && error.name === "TimeoutError")
+    return "读取超时。请检查 Hub 和两端的 NetBird 连接。";
+  return "暂时无法读取会话。请检查 Hub 和两端的 NetBird 连接。";
+}
 function readScreen(
   client: HerdrClient,
   agent: HerdrAgent,
@@ -113,6 +136,15 @@ function readScreen(
   );
 }
 
+type PreparedScreen = {
+  key: string;
+  request: AbortController;
+  timer: ReturnType<typeof setTimeout>;
+} & (
+  | { screen: ReturnType<typeof readScreen> }
+  | { gateway: string; start(publish: (output: Screen) => void): Promise<void> }
+);
+
 export class HerdrController {
   private opening: number | null = null;
   // RAM only. Never cache actionable dialogs, menu IDs or keys.
@@ -120,18 +152,24 @@ export class HerdrController {
   private subscription: AbortController | null = null;
   private warming: AbortController | null = null;
   private retryStreamAt = 0;
-  private recovery: AbortController | null = null;
   get following() {
     return this.subscription !== null;
   }
   suspendScreens() {
-    this.pauseScreens();
+    this.stopReads();
+    this.cancelPreparation();
     if (this.state.selected)
       this.update({ inputReady: false, dialog: null, menu: null });
   }
+  private cancelSync() {
+    this.queuedSync = null;
+    this.syncing?.controller.abort();
+  }
+  private stopReads() {
+    this.cancelSync();
+    this.pauseScreens();
+  }
   private pauseScreens() {
-    this.recovery?.abort();
-    this.recovery = null;
     this.warming?.abort();
     this.warming = null;
     this.subscription?.abort();
@@ -217,7 +255,19 @@ export class HerdrController {
   }
 
   private follow(client: HerdrClient, agent: HerdrAgent, gateway: string) {
-    const request = new AbortController();
+    const warm = this.preparing;
+    const prepared =
+      warm &&
+      "start" in warm &&
+      warm.key === address(agent) &&
+      warm.gateway === gateway
+        ? warm
+        : null;
+    if (prepared) {
+      this.preparing = null;
+      clearTimeout(prepared.timer);
+    } else this.cancelPreparation();
+    const request = prepared?.request ?? new AbortController();
     let receivedFrame = false;
     this.subscription = request;
     this.update({ inputReady: false, dialog: null, menu: null });
@@ -229,13 +279,12 @@ export class HerdrController {
     const disconnected = () => {
       if (!current()) return;
       this.subscription = null;
-      this.recovery = request;
+      // An event can be refreshing every machine while this window stalls.
+      // Preempt that read, never the event subscription or a pending write.
+      this.cancelSync();
       this.retryStreamAt = Date.now() + 15000;
-      if (!receivedFrame) {
-        // Use the same verified health + output path as a non-streaming
-        // window. A slow stream alone doesn't mean the Hub is offline.
-        this.opening = this.generation;
-      } else {
+      this.opening = this.generation;
+      if (receivedFrame) {
         this.update({
           inputReady: false,
           dialog: null,
@@ -244,22 +293,19 @@ export class HerdrController {
           error: "正在重新连接窗口…",
         });
       }
-      void this.syncAfterChange(request.signal);
+      void this.sync(request.signal);
     };
-    void client
-      .follow(gateway, agent, request.signal, (output) => {
-        if (!current()) return;
-        receivedFrame = true;
-        this.publish(agent, output);
-      })
-      .then(disconnected, disconnected);
+    const publish = (output: Screen) => {
+      if (!current()) return;
+      receivedFrame = true;
+      this.publish(agent, output);
+    };
+    const stream = prepared
+      ? prepared.start(publish)
+      : client.follow(gateway, agent, request.signal, publish);
+    void stream.then(disconnected, disconnected);
   }
-  private preparing: {
-    key: string;
-    request: AbortController;
-    screen: ReturnType<typeof readScreen>;
-    timer: ReturnType<typeof setTimeout>;
-  } | null = null;
+  private preparing: PreparedScreen | null = null;
   cancelPreparation() {
     if (this.preparing) {
       clearTimeout(this.preparing.timer);
@@ -278,32 +324,59 @@ export class HerdrController {
       phase !== "ready" ||
       busy ||
       selected?.terminal_id === agent.terminal_id ||
-      snapshot?.capabilities?.includes(screenStream) ||
       !snapshot?.agents.includes(agent)
     )
       return;
     const request = new AbortController();
-    const screen = readScreen(
-      new HerdrClient(connection, this.ports.fetch),
-      agent,
-      request.signal,
-    );
+    const client = new HerdrClient(connection, this.ports.fetch);
+    const retire = () => {
+      if (this.preparing?.request === request) this.cancelPreparation();
+    };
+    const base = {
+      key: address(agent),
+      request,
+      timer: setTimeout(retire, 900),
+    };
+    if (
+      snapshot.capabilities?.includes(screenStream) &&
+      Date.now() >= this.retryStreamAt
+    ) {
+      const gateway = snapshot.gateway_id;
+      let resume!: () => void;
+      const selected = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      let deliver!: (output: Screen) => void;
+      const live = client.follow(
+        gateway,
+        agent,
+        request.signal,
+        (output) => deliver(output),
+        selected,
+      );
+      this.preparing = {
+        ...base,
+        gateway,
+        start(publish) {
+          deliver = publish;
+          resume();
+          return live;
+        },
+      };
+      void live.then(retire, retire);
+      return;
+    }
+    const screen = readScreen(client, agent, request.signal);
     // Discard a failed speculative read before the tap is committed. Once
     // handed off, use the normal timeout instead of retrying it a second time.
     void screen.then((result) => {
-      if ("error" in result && this.preparing?.request === request)
-        this.cancelPreparation();
+      if ("error" in result) retire();
     });
-    this.preparing = {
-      key: address(agent),
-      request,
-      screen,
-      timer: setTimeout(() => this.cancelPreparation(), 900),
-    };
+    this.preparing = { ...base, screen };
   }
   private screen(client: HerdrClient, agent: HerdrAgent, signal: AbortSignal) {
     const warm = this.preparing;
-    if (!warm || warm.key !== address(agent))
+    if (!warm || warm.key !== address(agent) || !("screen" in warm))
       return readScreen(client, agent, signal);
     this.preparing = null;
     clearTimeout(warm.timer);
@@ -327,7 +400,7 @@ export class HerdrController {
     signal.addEventListener("abort", cancel, { once: true });
     try {
       const first = this.screen(client, agent, reads.signal);
-      const early = await Promise.race([first, delay(5000, reads.signal)]);
+      const early = await Promise.race([first, delay(1500, reads.signal)]);
       if (reads.signal.aborted || generation !== this.generation) return first;
       if (early) {
         // A broken keep-alive connection can also fail immediately. Never
@@ -356,7 +429,8 @@ export class HerdrController {
   private generation = 0;
   // A write or session switch invalidates the previous poll. Its network
   // response must neither delay a fresh screen nor release a newer poll.
-  private syncing: { generation: number; signal: AbortSignal } | null = null;
+  private syncing: { generation: number; controller: AbortController } | null =
+    null;
   private syncNumber = 0;
   private queuedSync: AbortSignal | null = null;
   private historyRequest = 0;
@@ -460,7 +534,7 @@ export class HerdrController {
   ) {
     if (this.state.busy || signal.aborted) return false;
     const generation = ++this.generation;
-    this.pauseScreens();
+    this.stopReads();
     this.retryStreamAt = 0;
     this.cancelPreparation();
     this.frames.clear();
@@ -516,7 +590,7 @@ export class HerdrController {
     )
       return;
     ++this.generation;
-    this.pauseScreens();
+    this.stopReads();
     const key = agent && address(agent);
     this.opening =
       agent &&
@@ -540,18 +614,32 @@ export class HerdrController {
       error: null,
     });
   }
-  async sync(signal: AbortSignal) {
+  // A deliberate refresh must work even while a previous native read is
+  // stuck. Keep the event watcher, draft and pending-receipt guard intact.
+  async refresh(signal: AbortSignal) {
+    if (signal.aborted || this.state.busy || !this.state.connection) return;
+    this.suspendScreens();
+    this.retryStreamAt = 0;
+    this.opening = this.state.selected ? this.generation : null;
+    await this.sync(signal);
+  }
+  async sync(parent: AbortSignal) {
     const { connection } = this.state;
     const generation = this.generation;
     if (
       !connection ||
       this.state.busy ||
-      signal.aborted ||
-      (this.syncing?.generation === generation && !this.syncing.signal.aborted)
+      parent.aborted ||
+      (this.syncing?.generation === generation &&
+        !this.syncing.controller.signal.aborted)
     )
       return;
     ++this.syncNumber;
-    const request = { generation, signal };
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const cancel = () => controller.abort();
+    parent.addEventListener("abort", cancel, { once: true });
+    const request = { generation, controller };
     this.syncing = request;
     const current = () => generation === this.generation && !signal.aborted;
     try {
@@ -618,8 +706,11 @@ export class HerdrController {
       this.update({
         snapshot,
         selected,
-        error: null,
-        phase: "ready",
+        // A successful list does not mean the selected pane is readable.
+        // Keep a stable offline notice until the screen itself recovers.
+        ...(!selected || !screen || reset
+          ? { error: null, phase: "ready" as const }
+          : {}),
         ...(reset
           ? {
               ...emptyScrollback,
@@ -634,7 +725,7 @@ export class HerdrController {
       if (!current()) return;
       this.warmScreens(client, snapshot);
       if (reset && selected && !screen) {
-        this.queuedSync = signal;
+        this.queuedSync = parent;
         return;
       }
       if (!selected || !screen) return;
@@ -647,10 +738,18 @@ export class HerdrController {
       this.publish(selected, output);
     } catch (error) {
       if (current() && !this.subscription) {
-        this.update({ phase: "offline", inputReady: false });
-        this.fail(error);
+        this.update({
+          phase: "offline",
+          inputReady: false,
+          dialog: null,
+          menu: null,
+          error: syncError(error),
+        });
       }
     } finally {
+      parent.removeEventListener("abort", cancel);
+      // A failed roster may have left a parallel output read behind.
+      controller.abort();
       if (this.syncing === request) {
         this.syncing = null;
         const queued = this.queuedSync;
@@ -697,7 +796,7 @@ export class HerdrController {
     if (signal.aborted || before !== this.syncNumber) return;
     if (
       this.syncing?.generation === this.generation &&
-      !this.syncing.signal.aborted
+      !this.syncing.controller.signal.aborted
     ) {
       this.queuedSync = signal;
       return;
@@ -911,7 +1010,7 @@ export class HerdrController {
   }
   returnToLive() {
     if (this.state.history === null) return;
-    this.pauseScreens();
+    this.stopReads();
     ++this.generation;
     ++this.historyRequest;
     this.update({
@@ -1123,7 +1222,7 @@ export class HerdrController {
       return false;
     }
     const generation = ++this.generation;
-    this.pauseScreens();
+    this.stopReads();
     this.frames.delete(address(selected));
     this.cancelPreparation();
     this.update({ busy: true, inputReady: false, error: null });

@@ -47,9 +47,11 @@ const decodeReceipt = Schema.decodeUnknownSync(HerdrPromptReceipt);
 
 export class HerdrRequestError extends Error {
   readonly notSubmitted: boolean;
-  constructor(message: string, notSubmitted: boolean) {
+  readonly status: number;
+  constructor(message: string, notSubmitted: boolean, status: number) {
     super(message);
     this.notSubmitted = notSubmitted;
+    this.status = status;
   }
 }
 
@@ -98,6 +100,36 @@ export type HerdrFetch = (
   json(): Promise<unknown>;
 }>;
 
+function abortError() {
+  const error = new Error("aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+// Native fetch can leave headers, JSON decoding or a reader pending even
+// after abort(). Release the caller independently, including during a write
+// whose receipt is now uncertain. Detach each listener as the read finishes.
+async function untilAbort<T>(
+  task: Promise<T>,
+  signal: AbortSignal,
+  discard?: (late: T) => void | Promise<void>,
+) {
+  let cancel!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(abortError());
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  });
+  try {
+    const value = await Promise.race([task, cancelled]);
+    if (signal.aborted) throw abortError();
+    return value;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    if (signal.aborted && discard) void task.then(discard).catch(() => {});
+  }
+}
+
 export class HerdrClient {
   readonly connection: HerdrConnection;
   private readonly fetcher: HerdrFetch;
@@ -115,14 +147,14 @@ export class HerdrClient {
     body?: object,
     timeoutMs = body ? 90_000 : 15_000,
   ) {
+    if (signal.aborted) throw abortError();
     const timeout = new AbortController();
     const abort = () => timeout.abort();
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort);
+    signal.addEventListener("abort", abort, { once: true });
     // @effect-diagnostics-next-line globalTimers:off - Native fetch cancellation also runs outside an Effect runtime.
     const timer = setTimeout(abort, timeoutMs);
     try {
-      const response = await this.fetcher(`${this.connection.origin}${path}`, {
+      const opening = this.fetcher(`${this.connection.origin}${path}`, {
         method: body ? "POST" : "GET",
         headers: {
           Accept: "application/json",
@@ -134,15 +166,22 @@ export class HerdrClient {
         signal: timeout.signal,
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
+      const response = await untilAbort(opening, timeout.signal, (late) =>
+        late.body?.cancel(),
+      );
       if (
         response.url &&
         new URL(response.url).origin !== this.connection.origin
       )
         throw new Error("服务器地址发生变化。");
-      const value: unknown = await response.json();
+      const value = await untilAbort(response.json(), timeout.signal);
       if (!response.ok) {
         const error = decodeError(value);
-        throw new HerdrRequestError(error.error, error.submitted === false);
+        throw new HerdrRequestError(
+          error.error,
+          error.submitted === false,
+          response.status,
+        );
       }
       return decode(value);
     } catch (error) {
@@ -171,7 +210,7 @@ export class HerdrClient {
       decodeHealth,
       signal,
       undefined,
-      6000,
+      2000,
     );
   }
   previews(body: typeof previewRequest.Type, signal: AbortSignal) {
@@ -188,6 +227,7 @@ export class HerdrClient {
     agent: HerdrAgent,
     signal: AbortSignal,
     publish: (output: Screen) => void,
+    selected?: Promise<void>,
   ) {
     if (signal.aborted) return;
     const request = new AbortController();
@@ -211,12 +251,6 @@ export class HerdrClient {
       "&terminal_id=" +
       encodeURIComponent(agent.terminal_id);
     try {
-      // Some native transports don't settle the headers promise on abort.
-      const cancelled = new Promise<undefined>((resolve) =>
-        request.signal.addEventListener("abort", () => resolve(undefined), {
-          once: true,
-        }),
-      );
       const opening = this.fetcher(url, {
         method: "GET",
         headers: {
@@ -227,12 +261,9 @@ export class HerdrClient {
         credentials: "omit",
         signal: request.signal,
       });
-      const response = await Promise.race([opening, cancelled]);
-      if (!response || request.signal.aborted) {
-        // The native response may still arrive after the window was closed.
-        void opening.then((late) => late.body?.cancel()).catch(() => {});
-        return;
-      }
+      const response = await untilAbort(opening, request.signal, (late) =>
+        late.body?.cancel(),
+      );
       if (
         !response.ok ||
         !response.body ||
@@ -245,8 +276,14 @@ export class HerdrClient {
       const cancelReader = () => void reader.cancel().catch(() => {});
       request.signal.addEventListener("abort", cancelReader, { once: true });
       try {
+        // A finger-down can start the transport. Only the committed tap
+        // may consume a screen, including its live dialog or menu IDs.
+        if (selected) await untilAbort(selected, request.signal);
         while (!request.signal.aborted) {
-          const { done, value } = await reader.read();
+          const { done, value } = await untilAbort(
+            reader.read(),
+            request.signal,
+          );
           if (done || request.signal.aborted) break;
           parse(value);
           if (!started) continue;
@@ -257,6 +294,8 @@ export class HerdrClient {
         request.signal.removeEventListener("abort", cancelReader);
         if (!request.signal.aborted) cancelReader();
       }
+    } catch (error) {
+      if (!request.signal.aborted) throw error;
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);

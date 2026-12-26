@@ -8,6 +8,7 @@ import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { HerdrClient } from "../apps/mobile/src/herdr/client.ts";
+import { quickApproval } from "../apps/mobile/src/ui/approval.ts";
 
 const binary = resolve(process.argv[2] || "target/release/agentpocket-hub");
 const text = await readFile(
@@ -229,8 +230,51 @@ try {
     client.menu({ ...multi, request_id: "changed", menu_id: next.id }, signal),
   );
   assert.deepEqual(writes, [["y"], ["down"], ["space"], ["enter"], ["down"]]);
+
+  // Navigate from a Codex pane to a fresh Claude process at the same
+  // address. Only the verified one-shot actions are sent to the fake host.
+  onKeys = () => {};
+  term.status.app = "claude-code";
+  term.turn++;
+  screen = await readFile(
+    new URL(
+      "./fixtures/claude--v21314-core-permission--w60.txt",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const claude = (await client.agents(signal)).agents[0];
+  assert.notEqual(claude.terminal_id, target.terminal_id);
+  const current = await client.output(claude, signal);
+  const prompt = quickApproval(claude.agent, current.dialog, current.text);
+  assert.equal(prompt?.provider, "Claude Code");
+  assert.deepEqual(
+    prompt.rules.map((rule) => [rule.id, rule.supported]),
+    [
+      ["2", false],
+      ["3", false],
+    ],
+  );
+  const permission = {
+    gateway_id,
+    terminal_id: claude.terminal_id,
+    pane_id: claude.pane_id,
+    dialog_id: current.dialog.id,
+    request_id: "narrow",
+    option_id: prompt.deny.id,
+  };
+  const before = writes.length;
+  await assert.rejects(
+    client.answer(
+      { ...permission, option_id: "2", request_id: "not-a-rule" },
+      signal,
+    ),
+    { notSubmitted: true },
+  );
+  await client.answer(permission, signal);
+  assert.deepEqual(writes.slice(before), [["esc"]]);
   console.log(
-    "Mobile and Hub passed pairing, live frames, reconnect, stale approvals, menu readback and retry checks",
+    "Mobile and Hub passed pairing, live frames, reconnect, stale approvals, wrapped choices, menu readback and retry checks",
   );
 } finally {
   if (child && child.exitCode === null && child.pid) {

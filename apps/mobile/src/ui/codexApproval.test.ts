@@ -95,7 +95,22 @@ it.each(["approval-exec", "v0156-approval-exec-2opt", "v0156-approval-patch"])(
     const result = codexApproval("codex", dialog, text)!;
     expect(result.allow.id).toBe("7");
     expect(result.deny.id).toBe("6");
-    const shown = terminalBlocks(text, 32, false, true)
+    const blocks = terminalBlocks(
+      text,
+      32,
+      false,
+      true,
+      false,
+      result.promptRows,
+    );
+    const focus = blocks.find(
+      (block) => block.kind === "text" && block.promptStart,
+    );
+    expect(
+      focus?.kind === "text" &&
+        plainScreen(focus.segments).trimStart().startsWith(dialog.question),
+    ).toBe(true);
+    const shown = blocks
       .map((block) => {
         if (block.kind !== "text")
           throw new Error("Approval text must not be folded");

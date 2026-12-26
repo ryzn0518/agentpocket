@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { CodexApproval } from "./codexApproval.ts";
+import type { QuickApproval } from "./approval.ts";
 import {
   Alert,
   Pressable,
@@ -27,7 +27,7 @@ export function AnswerDock({
 }: {
   compact?: boolean;
   dialog: HerdrDialog;
-  approval: CodexApproval | null;
+  approval: QuickApproval | null;
   disabled: boolean;
   busy: boolean;
   sent: string | null;
@@ -41,7 +41,10 @@ export function AnswerDock({
   const [deferred, setDeferred] = useState(false);
   if (approval && !showKeyboard) {
     const { allow, deny, rules } = approval;
-    const stacked = rules.length > 1 || width / fontScale < 355;
+    const manualOnly =
+      rules.length > 0 && rules.every((rule) => !rule.supported);
+    const stacked =
+      (!manualOnly && rules.length > 1) || width / fontScale < 355;
     const choice = (
       number: string,
       label: string,
@@ -53,6 +56,9 @@ export function AnswerDock({
         key={number}
         accessibilityRole="button"
         accessibilityLabel={`${number}，${label}`}
+        accessibilityHint={
+          kind === "rule" && manualOnly ? "打开终端按键，手动选择" : undefined
+        }
         accessibilityState={{ disabled }}
         disabled={disabled}
         onPress={press}
@@ -96,7 +102,7 @@ export function AnswerDock({
         {!compact && (
           <View style={styles.line}>
             <Text accessibilityRole="header" style={styles.title}>
-              Codex · {approval.title}
+              {approval.provider} · {approval.title}
             </Text>
             {!busy && !sent && (
               <Pressable
@@ -137,32 +143,39 @@ export function AnswerDock({
             ]}
           >
             {choice("1", "允许一次", () => onChoose(allow.id), "once")}
-            {rules.map((rule) =>
-              choice(
-                rule.id,
-                rule.supported ? "允许并记住" : "终端选择",
-                () => {
-                  if (!rule.supported) {
-                    onKeyboard();
-                    return;
-                  }
-                  Alert.alert(
-                    "允许并记住这条规则？",
-                    `${rule.scope}\n\n本次操作\n${dialog.subject}`,
-                    [
-                      { text: "取消", style: "cancel" },
-                      {
-                        text: "确认并允许",
-                        onPress: () => onConfirmRule(rule.id, rule.label),
-                      },
-                    ],
-                    { cancelable: true },
-                  );
-                },
-                "rule",
-                stacked ? rule.scope : undefined,
-              ),
-            )}
+            {manualOnly
+              ? choice(
+                  rules.length === 1 ? "2" : `2–${rules.length + 1}`,
+                  "手动选",
+                  onKeyboard,
+                  "rule",
+                )
+              : rules.map((rule) =>
+                  choice(
+                    rule.id,
+                    rule.supported ? "允许并记住" : "终端选择",
+                    () => {
+                      if (!rule.supported) {
+                        onKeyboard();
+                        return;
+                      }
+                      Alert.alert(
+                        "允许并记住这条规则？",
+                        `${rule.scope}\n\n本次操作\n${dialog.subject}`,
+                        [
+                          { text: "取消", style: "cancel" },
+                          {
+                            text: "确认并允许",
+                            onPress: () => onConfirmRule(rule.id, rule.label),
+                          },
+                        ],
+                        { cancelable: true },
+                      );
+                    },
+                    "rule",
+                    stacked ? rule.scope : undefined,
+                  ),
+                )}
             {choice(
               String(rules.length + 2),
               "拒绝",
@@ -171,11 +184,9 @@ export function AnswerDock({
             )}
           </View>
         )}
-        {!sent && !busy && rules.some((r) => !r.supported) && (
+        {!sent && !busy && !manualOnly && rules.some((r) => !r.supported) && (
           <Text style={styles.caption}>
-            {dialog.rules
-              ? "此规则需在终端中手动选择。"
-              : "更新 Hub 后，可直接确认记住规则。"}
+            未提供快捷操作的选项，请在终端中手动选择。
           </Text>
         )}
       </View>
@@ -189,7 +200,7 @@ export function AnswerDock({
   }[dialog.family];
   return (
     <InteractionPanel
-      title={title}
+      title={approval && showKeyboard ? "数字键直接发到终端" : title}
       manual={showKeyboard}
       onManual={onKeyboard}
       hint={

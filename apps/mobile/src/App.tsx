@@ -72,11 +72,12 @@ import {
   sameNameTerminals,
   titleOf,
 } from "./herdr/presentation.ts";
-import { codexApproval, legacyInputPreview } from "./ui/codexApproval.ts";
+import { legacyInputPreview } from "./ui/codexApproval.ts";
+import { quickApproval } from "./ui/approval.ts";
 import { TerminalInputReview } from "./ui/TerminalInputReview.tsx";
 import { AnswerDock } from "./ui/AnswerDock.tsx";
 import { TerminalControls } from "./ui/TerminalControls.tsx";
-import { SessionHeader } from "./ui/SessionHeader.tsx";
+import { SessionHeader, SessionPlaceholder } from "./ui/SessionHeader.tsx";
 import { SessionMenu } from "./ui/SessionMenu.tsx";
 import { TerminalOutput } from "./ui/TerminalOutput.tsx";
 import { statusLabels } from "./ui/theme.ts";
@@ -469,13 +470,9 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
       void tick(generation);
     });
     const appState = AppState.addEventListener("change", (value) => {
-      controller.cancelPreparation();
       value === "active" ? wake() : pause();
     });
-    const network = Network.addNetworkStateListener(() => {
-      controller.cancelPreparation();
-      wake();
-    });
+    const network = Network.addNetworkStateListener(wake);
     wake();
     return () => {
       disposed = true;
@@ -490,7 +487,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     if (refreshing) return;
     setRefreshing(true);
     void controller
-      .sync(new AbortController().signal)
+      .refresh(new AbortController().signal)
       .finally(() => setRefreshing(false));
   };
   const selected = state.selected;
@@ -678,7 +675,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     !focused && !isHistory && Boolean(touchMenu || touchDialog);
   const manualPrompt = touchMenu ? manualMenu : showDialogKeyboard;
   const approval = useMemo(
-    () => codexApproval(selected?.agent, touchDialog, state.output),
+    () => quickApproval(selected?.agent, touchDialog, state.output),
     [selected?.agent, touchDialog, state.output],
   );
   const [manualInput, setManualInput] = useState(false);
@@ -715,6 +712,13 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
   // Keep the original terminal as the source of the explanation, full
   // command, patch and numbered permission scopes. Only actions live below.
   const screen = state.preview || state.output;
+  const waitingForScreen =
+    !isHistory &&
+    !screen &&
+    !state.context &&
+    !state.inputReady &&
+    !state.busy &&
+    !state.pending;
   const permissionID =
     touchDialog?.family === "permission" ? touchDialog.id : undefined;
   const supportsHistory = capabilities.includes("terminal-history-v1");
@@ -753,6 +757,16 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
   };
   const pressKey = async (key: HerdrKey) => {
     if (!controlsReady) return false;
+    // A finger can land on a number just as a different prompt appears.
+    const current = controller.getSnapshot();
+    if (
+      current.selected?.terminal_id !== selectedID ||
+      current.profileId !== profileId ||
+      current.snapshot?.gateway_id !== state.snapshot?.gateway_id ||
+      current.dialog !== state.dialog ||
+      current.menu !== state.menu
+    )
+      return false;
     const sent = await controller.keys([key], new AbortController().signal);
     if (sent) refreshScreen();
     return sent;
@@ -804,6 +818,15 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
             agent={selected}
             online={state.phase === "ready"}
             busy={state.busy}
+            syncing={
+              state.phase === "ready" &&
+              !isHistory &&
+              !state.inputReady &&
+              !state.busy &&
+              !state.pending
+            }
+            retrying={refreshing}
+            onRetry={refresh}
             focused={focused}
             reading={wrapOutput}
             onToggleView={() => setWrapOutput(!wrapOutput)}
@@ -988,23 +1011,18 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 fontSize={fontSize}
                 onManual={touchDialog ? undefined : () => setManualInput(true)}
               />
+            ) : waitingForScreen ? (
+              <SessionPlaceholder
+                agent={selected}
+                error={state.phase === "offline" ? state.error : null}
+                retrying={refreshing}
+                onRetry={refresh}
+              />
             ) : (
               <TerminalOutput
                 key={preferenceKey}
                 text={state.history ?? state.context + screen}
-                emptyLabel={
-                  state.inputReady
-                    ? "终端暂无输出"
-                    : [
-                        selected.title || titleOf(selected),
-                        machineOf(selected) +
-                          " · " +
-                          statusTitles[selected.agent_status],
-                        state.phase === "offline"
-                          ? "等待重新连接…"
-                          : "正在同步窗口…",
-                      ].join("\n")
-                }
+                emptyLabel={state.inputReady ? "终端暂无输出" : "正在同步窗口…"}
                 liveRuns={
                   !isHistory && !state.context && screen === state.output
                     ? liveRuns
@@ -1020,6 +1038,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 }
                 wrap={wrapOutput}
                 permissionID={permissionID}
+                promptRows={manualPrompt ? undefined : approval?.promptRows}
                 conversation={
                   !!selected.agent &&
                   ["codex", "claude", "claude-code"].includes(selected.agent) &&
@@ -1109,7 +1128,10 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 ) : null}
               </ScrollView>
             ) : null}
-            {!focused && (!review || state.pending || state.error) ? (
+            {!focused &&
+            ((!review && (!inlinePrompt || manualPrompt)) ||
+              state.pending ||
+              state.error) ? (
               <View style={styles.composer}>
                 {state.pending && !state.busy ? (
                   <View style={styles.pending}>
@@ -1135,22 +1157,29 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                     />
                   </View>
                 ) : null}
-                {state.error && !state.pending && (
-                  <View style={styles.readingNotice}>
-                    <Text
-                      accessibilityLiveRegion="polite"
-                      style={[styles.secondary, { flex: 1 }]}
-                    >
-                      {state.phase === "offline"
-                        ? "连接暂时中断，草稿可继续编辑。"
-                        : state.error}
-                    </Text>
-                    <Button
-                      label={state.phase === "offline" ? "重连" : "刷新"}
-                      onPress={refreshScreen}
-                    />
-                  </View>
-                )}
+                {state.error &&
+                  !state.pending &&
+                  !(waitingForScreen && state.phase === "offline") && (
+                    <View style={styles.readingNotice}>
+                      <Text
+                        accessibilityLiveRegion="polite"
+                        style={[styles.secondary, { flex: 1 }]}
+                      >
+                        {state.error}
+                      </Text>
+                      <Button
+                        label={
+                          refreshing
+                            ? "连接中"
+                            : state.phase === "offline"
+                              ? "重连"
+                              : "刷新"
+                        }
+                        disabled={state.busy || refreshing}
+                        onPress={refresh}
+                      />
+                    </View>
+                  )}
                 {!review && (!inlinePrompt || manualPrompt) && (
                   <TerminalControls
                     key={preferenceKey}
@@ -1159,6 +1188,11 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                     ready={prefs.ready && controlsReady}
                     editing={prefs.ready}
                     history={isHistory}
+                    optionCount={
+                      showDialogKeyboard && approval
+                        ? approval.rules.length + 2
+                        : undefined
+                    }
                     manualDialog={
                       !isHistory &&
                       (showDialogKeyboard ||

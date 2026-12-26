@@ -38,6 +38,47 @@ const PATCH: &str = "Would you like to make the following edits?";
 const INPUT: &str = "Would you like to send input to the existing terminal?";
 const YES: &str = "Yes, proceed";
 const NO: &str = "No, and tell Codex what to do differently";
+
+// A line wrapped by the terminal starts directly under the option's label.
+// Require one cursor and contiguous digits. Never interpret indented extra
+// choices, a new paragraph or a second cursor as part of an existing label.
+fn option_rows(lines: &[&str], cursor: char) -> Option<Vec<String>> {
+    let mut labels = Vec::<String>::new();
+    let mut selected = false;
+    let mut column = None;
+    for &line in lines {
+        if line.is_empty() {
+            column = None;
+            continue;
+        }
+        let text = line.trim_start();
+        let marked = text.starts_with(cursor);
+        let row = text.strip_prefix(cursor).unwrap_or(text).trim_start();
+        if row.starts_with(|c: char| c.is_ascii_digit()) {
+            let label = row.strip_prefix(&format!("{}. ", labels.len() + 1))?;
+            if labels.len() >= 9 || label.is_empty() || (marked && selected) {
+                return None;
+            }
+            selected |= marked;
+            column = Some(line.chars().count() - label.chars().count());
+            labels.push(label.into());
+        } else {
+            let indent = &line[..line.len() - text.len()];
+            if marked
+                || text.starts_with(['❯', '›'])
+                || column != Some(indent.len())
+                || !indent.bytes().all(|b| b == b' ')
+            {
+                return None;
+            }
+            let label = labels.last_mut()?;
+            label.push(' ');
+            label.push_str(text);
+        }
+    }
+    (selected && labels.len() >= 2).then_some(labels)
+}
+
 pub(super) fn parse(t: &Target, raw: &V, text: &str) -> Option<Dialog> {
     if raw["status"]["state"] != "blocked" {
         return None;
@@ -66,22 +107,12 @@ pub(super) fn parse(t: &Target, raw: &V, text: &str) -> Option<Dialog> {
                 .iter()
                 .position(|s| strip(s) == "1. Yes, proceed (y)")?;
             let subject = body[..start].join("\n").trim().to_owned();
-            if subject.is_empty()
-                || body[start..]
-                    .iter()
-                    .filter(|l| l.trim_start().starts_with('›'))
-                    .count()
-                    != 1
-            {
+            if subject.is_empty() {
                 return None;
             }
-            let rows = body[start..]
-                .iter()
-                .filter(|s| !s.is_empty())
-                .map(strip)
-                .collect::<Vec<_>>();
+            let rows = option_rows(&body[start..], '›')?;
             let n = rows.len();
-            if !(2..=3).contains(&n) || rows[n - 1] != format!("{n}. {NO} (esc)") {
+            if n > 3 || rows[0] != format!("{YES} (y)") || rows[n - 1] != format!("{NO} (esc)") {
                 return None;
             }
             if q == INPUT {
@@ -119,7 +150,7 @@ pub(super) fn parse(t: &Target, raw: &V, text: &str) -> Option<Dialog> {
                 return None;
             }
             if n == 3 {
-                let row = rows[1].strip_prefix("2. ")?;
+                let row = rows[1].as_str();
                 if q == PATCH && row == "Yes, and don't ask again for these files (a)" {
                     rule = Some((row.strip_suffix(" (a)")?.to_owned(), "a".into()));
                 } else if q == EXEC
@@ -127,7 +158,14 @@ pub(super) fn parse(t: &Target, raw: &V, text: &str) -> Option<Dialog> {
                     && row.ends_with("` (p)")
                     && row.matches('`').count() == 2
                 {
-                    rule = Some((row.strip_suffix(" (p)")?.to_owned(), "2".into()));
+                    // Joining a wrap inside a prefix could invent a space in
+                    // the scope. Keep the original visible for manual review.
+                    let scope = row.split('`').nth(1)?;
+                    let exact = format!("`{scope}`");
+                    if !scope.trim().is_empty() && body[start..].iter().any(|l| l.contains(&exact))
+                    {
+                        rule = Some((row.strip_suffix(" (p)")?.to_owned(), "2".into()));
+                    }
                 } else {
                     return None;
                 }
@@ -143,32 +181,8 @@ pub(super) fn parse(t: &Target, raw: &V, text: &str) -> Option<Dialog> {
             let first = lines
                 .iter()
                 .rposition(|s| s.trim() == "Do you want to proceed?")?;
-            let opts = lines[first + 1..]
-                .iter()
-                .filter(|l| !l.is_empty())
-                .collect::<Vec<_>>();
-            if !(2..=9).contains(&opts.len())
-                || opts
-                    .iter()
-                    .filter(|l| l.trim_start().starts_with('❯'))
-                    .count()
-                    != 1
-            {
-                return None;
-            }
-            let mut labels = vec![];
-            for (i, l) in opts.iter().enumerate() {
-                let item = l
-                    .trim()
-                    .trim_start_matches('❯')
-                    .trim()
-                    .strip_prefix(&format!("{}. ", i + 1))?;
-                if item.is_empty() {
-                    return None;
-                }
-                labels.push(item);
-            }
-            if labels[0] != "Yes" || labels.last() != Some(&"No") {
+            let labels = option_rows(&lines[first + 1..], '❯')?;
+            if labels[0] != "Yes" || labels.last()?.as_str() != "No" {
                 return None;
             }
             (
@@ -190,4 +204,86 @@ pub(super) fn parse(t: &Target, raw: &V, text: &str) -> Option<Dialog> {
         wire["rules"] = json!([{"id":"2","label":label}]);
     }
     Some(Dialog { wire, keys, rule })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLAUDE: &str =
+        include_str!("../../../../protocol/fixtures/claude--v21314-core-permission--w60.txt");
+    const CODEX: &str = "Would you like to run the following command?\n\n  Reason: Inspect changes\n  $ git status\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands\n     that start with `git status` (p)\n  3. No, and tell Codex what to do\n     differently (esc)\n\n  Press enter to confirm or esc to cancel";
+    fn permission(app: &str, text: &str) -> Option<Dialog> {
+        let target = Target {
+            pane_id: "lab/t1".into(),
+            terminal_id: "fixture".into(),
+        };
+        parse(
+            &target,
+            &json!({"status":{"state":"blocked","app":app},"turn":4,"status_ms":7}),
+            text,
+        )
+    }
+
+    #[test]
+    fn narrow_claude_prompts_keep_only_explicit_once_and_cancel_actions() {
+        let dialog = permission("claude-code", CLAUDE).unwrap();
+        assert_eq!(dialog.wire["options"].as_array().unwrap().len(), 2);
+        assert!(dialog.wire["subject"]
+            .as_str()
+            .unwrap()
+            .contains("touch probe.txt"));
+        assert!(dialog.wire.get("rules").is_none());
+        assert_eq!(dialog.choose(&json!({"option_id":"0"})).unwrap(), ["1"]);
+        assert_eq!(dialog.choose(&json!({"option_id":"1"})).unwrap(), ["esc"]);
+        for id in ["2", "3", "4"] {
+            assert!(dialog.choose(&json!({"option_id":id})).is_err());
+            assert!(dialog
+                .choose(&json!({"option_id":id,"confirmed_rule":"always"}))
+                .is_err());
+        }
+        for bad in [
+            CLAUDE.replace("   4. No", "   5. No"),
+            CLAUDE.replace("   3. Yes", " ❯ 3. Yes"),
+            CLAUDE.replace("      prompts", "   prompts"),
+            CLAUDE.replace("      prompts", "      4. extra"),
+            CLAUDE.replace("1. Yes", "1. Yes\n      always"),
+            CLAUDE.replace("   4. No", "   4. No\n      more"),
+        ] {
+            assert!(permission("claude", &bad).is_none());
+        }
+    }
+
+    #[test]
+    fn wrapped_codex_choices_preserve_the_last_digit_and_never_infer_a_split_scope() {
+        let dialog = permission("codex", CODEX).unwrap();
+        assert_eq!(dialog.choose(&json!({"option_id":"1"})).unwrap(), ["3"]);
+        assert!(dialog.choose(&json!({"option_id":"2"})).is_err());
+        let label = &dialog.wire["rules"][0]["label"];
+        assert_eq!(
+            label,
+            "Yes, and don't ask again for commands that start with `git status`"
+        );
+        assert_eq!(
+            dialog
+                .choose(&json!({"option_id":"2","confirmed_rule":label}))
+                .unwrap(),
+            ["2"]
+        );
+        let split = CODEX.replace("`git status`", "`git\n     status`");
+        let split = permission("codex", &split).unwrap();
+        assert!(split.wire.get("rules").is_none());
+        assert!(split
+            .choose(&json!({"option_id":"2","confirmed_rule":label}))
+            .is_err());
+        for bad in [
+            CODEX.replace("     differently", "   differently"),
+            CODEX.replace("  3. No", "  2. No"),
+            CODEX.replace("     that", "\n     that"),
+            CODEX.replace("  2. Yes", "› 2. Yes"),
+            CODEX.replace("     that", "     3. that"),
+        ] {
+            assert!(permission("codex", &bad).is_none());
+        }
+    }
 }
