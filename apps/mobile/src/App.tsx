@@ -75,6 +75,7 @@ import {
 import { legacyInputPreview } from "./ui/codexApproval.ts";
 import { quickApproval } from "./ui/approval.ts";
 import { TerminalInputReview } from "./ui/TerminalInputReview.tsx";
+import { ApprovalReview } from "./ui/ApprovalReview.tsx";
 import { AnswerDock } from "./ui/AnswerDock.tsx";
 import { TerminalControls } from "./ui/TerminalControls.tsx";
 import { SessionHeader, SessionPlaceholder } from "./ui/SessionHeader.tsx";
@@ -618,7 +619,10 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
       );
     return submitted;
   };
-  const [keyboardDialog, setKeyboardDialog] = useState<string | null>(null);
+  const [dialogView, setDialogView] = useState<{
+    id: string;
+    mode: "original" | "keys";
+  } | null>(null);
   const [answered, setAnswered] = useState<{
     id: string;
     label: string;
@@ -627,9 +631,13 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     state.dialog && capabilities.includes("touch-dialog-v1")
       ? state.dialog
       : null;
-  const showDialogKeyboard = Boolean(
-    touchDialog && keyboardDialog === touchDialog.id,
-  );
+  const promptView =
+    touchDialog && dialogView?.id === touchDialog.id ? dialogView.mode : null;
+  const showDialogKeyboard = promptView === "keys";
+  const toggleView = () => {
+    setDialogView(null);
+    setWrapOutput(!wrapOutput);
+  };
   const chooseAnswer = async (optionID: string, confirmedRule?: string) => {
     const dialog = touchDialog;
     if (!controlsReady || !dialog || answered?.id === dialog.id) return;
@@ -680,38 +688,34 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
   );
   const [manualInput, setManualInput] = useState(false);
   useEffect(() => setManualInput(false), [preferenceKey, state.output]);
-  const review = useMemo(() => {
+  const readingPrompt =
+    !state.preview &&
+    !isHistory &&
+    !focused &&
+    wrapOutput &&
+    !promptView &&
+    !menuOpen;
+  const review = readingPrompt ? approval?.review : null;
+  const legacyInput = useMemo(() => {
     if (
+      !readingPrompt ||
+      touchDialog ||
       selected?.agent_status !== "blocked" ||
-      state.preview ||
-      isHistory ||
-      focused ||
-      !wrapOutput ||
-      showDialogKeyboard ||
-      menuOpen
+      manualInput
     )
       return null;
-    if (touchDialog) return approval?.input;
-    return manualInput
-      ? null
-      : legacyInputPreview(selected.agent, state.output);
+    return legacyInputPreview(selected.agent, state.output);
   }, [
     selected?.agent_status,
     selected?.agent,
-    state.preview,
-    isHistory,
-    focused,
-    wrapOutput,
-    showDialogKeyboard,
-    menuOpen,
+    readingPrompt,
     manualInput,
     touchDialog,
-    approval,
     state.output,
   ]);
-  // Keep the original terminal as the source of the explanation, full
-  // command, patch and numbered permission scopes. Only actions live below.
-  const screen = state.preview || state.output;
+  // Replace only the verified prompt. Keep the preceding exchange, history,
+  // raw view and copy operation on the original terminal data.
+  const screen = review ? review.before : state.preview || state.output;
   const waitingForScreen =
     !isHistory &&
     !screen &&
@@ -829,7 +833,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
             onRetry={refresh}
             focused={focused}
             reading={wrapOutput}
-            onToggleView={() => setWrapOutput(!wrapOutput)}
+            onToggleView={toggleView}
             onBack={goBack}
             onSwitch={() => setSwitcher("all")}
             onMore={() => {
@@ -971,7 +975,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 setTab("agents");
                 setSwitcher(null);
                 setAnswered(null);
-                setKeyboardDialog(null);
+                setDialogView(null);
                 setFocused(false);
                 setCopied(false);
                 setSettings(false);
@@ -1003,13 +1007,13 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                   : "只读预览 · 正在同步最新内容"}
               </Text>
             )}
-            {review ? (
+            {legacyInput ? (
               <TerminalInputReview
-                key={touchDialog?.id ?? preferenceKey}
-                input={review}
+                key={preferenceKey}
+                input={legacyInput}
                 original={state.output}
                 fontSize={fontSize}
-                onManual={touchDialog ? undefined : () => setManualInput(true)}
+                onManual={() => setManualInput(true)}
               />
             ) : waitingForScreen ? (
               <SessionPlaceholder
@@ -1039,11 +1043,24 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 wrap={wrapOutput}
                 permissionID={permissionID}
                 promptRows={manualPrompt ? undefined : approval?.promptRows}
+                review={
+                  review && touchDialog ? (
+                    <ApprovalReview
+                      key={touchDialog.id}
+                      review={review}
+                      fontSize={fontSize}
+                      onOriginal={() => {
+                        Keyboard.dismiss();
+                        setDialogView({ id: touchDialog.id, mode: "original" });
+                      }}
+                    />
+                  ) : undefined
+                }
                 conversation={
                   !!selected.agent &&
                   ["codex", "claude", "claude-code"].includes(selected.agent) &&
                   !menuOpen &&
-                  !touchDialog
+                  (!touchDialog || !!review)
                 }
                 history={{
                   reading: isHistory,
@@ -1066,7 +1083,8 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                   onResume: () => {
                     Keyboard.dismiss();
                     setManualMenu(false);
-                    setKeyboardDialog(null);
+                    setDialogView(null);
+                    if (approval?.review) setWrapOutput(true);
                     returnLive();
                   },
                 }}
@@ -1078,7 +1096,11 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
             {inlinePrompt ? (
               <ScrollView
                 key={touchMenu?.id ?? touchDialog?.id}
-                style={review ? styles.reviewActions : styles.inlineInteraction}
+                style={
+                  approval?.review
+                    ? styles.reviewActions
+                    : styles.inlineInteraction
+                }
                 contentContainerStyle={styles.interactionContent}
                 keyboardShouldPersistTaps="handled"
                 alwaysBounceVertical={false}
@@ -1107,7 +1129,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 ) : touchDialog ? (
                   <AnswerDock
                     key={touchDialog.id}
-                    compact={!!review}
+                    reviewing={!!review}
                     dialog={touchDialog}
                     approval={approval}
                     disabled={!controlsReady || answered?.id === touchDialog.id}
@@ -1118,10 +1140,17 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                     onChoose={(option) => void chooseAnswer(option)}
                     onConfirmRule={(id, label) => void chooseAnswer(id, label)}
                     showKeyboard={showDialogKeyboard}
+                    onReview={() => {
+                      Keyboard.dismiss();
+                      setDialogView(null);
+                      setWrapOutput(true);
+                    }}
                     onKeyboard={() => {
                       Keyboard.dismiss();
-                      setKeyboardDialog(
-                        showDialogKeyboard ? null : touchDialog.id,
+                      setDialogView(
+                        showDialogKeyboard
+                          ? null
+                          : { id: touchDialog.id, mode: "keys" },
                       );
                     }}
                   />
@@ -1129,7 +1158,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
               </ScrollView>
             ) : null}
             {!focused &&
-            ((!review && (!inlinePrompt || manualPrompt)) ||
+            ((!legacyInput && (!inlinePrompt || manualPrompt)) ||
               state.pending ||
               state.error) ? (
               <View style={styles.composer}>
@@ -1180,7 +1209,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                       />
                     </View>
                   )}
-                {!review && (!inlinePrompt || manualPrompt) && (
+                {!legacyInput && (!inlinePrompt || manualPrompt) && (
                   <TerminalControls
                     key={preferenceKey}
                     agent={selected}
@@ -1642,7 +1671,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 detail: wrapOutput
                   ? "保留电脑终端的列宽，左右滑动查看"
                   : "适应屏宽，分层展示代码、工具输出和文件变更",
-                onPress: () => setWrapOutput(!wrapOutput),
+                onPress: toggleView,
               },
               {
                 label: "专注阅读",

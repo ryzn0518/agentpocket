@@ -231,9 +231,38 @@ try {
   );
   assert.deepEqual(writes, [["y"], ["down"], ["space"], ["enter"], ["down"]]);
 
+  // The same phone buttons must reach the correct terminal row with or
+  // without a persistent grant between them. Use actual Hub option IDs.
+  onKeys = () => {};
+  for (const [fixture, key] of [
+    ["v0156-approval-exec-2opt", "2"],
+    ["approval-exec", "3"],
+    ["v0156-approval-patch", "esc"],
+  ]) {
+    screen = await readFile(
+      new URL("./fixtures/codex--" + fixture + ".txt", import.meta.url),
+      "utf8",
+    );
+    const frame = await client.output(agent, signal);
+    const approval = quickApproval(agent.agent, frame.dialog, frame.text);
+    assert(approval?.review?.code);
+    assert(!approval.review.before.includes("Press enter to confirm"));
+    const count = writes.length;
+    await client.answer(
+      {
+        ...target,
+        gateway_id,
+        dialog_id: frame.dialog.id,
+        request_id: "deny-" + fixture,
+        option_id: approval.deny.id,
+      },
+      signal,
+    );
+    assert.deepEqual(writes.slice(count), [[key]]);
+  }
+
   // Navigate from a Codex pane to a fresh Claude process at the same
   // address. Only the verified one-shot actions are sent to the fake host.
-  onKeys = () => {};
   term.status.app = "claude-code";
   term.turn++;
   screen = await readFile(

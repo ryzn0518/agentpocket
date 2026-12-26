@@ -63,6 +63,7 @@ export function quickApproval(
     promptRows: start < 0 ? undefined : rows.length - start,
     title: parsed.subject?.startsWith("Bash command") ? "执行命令" : "操作授权",
     input: null,
+    review: null,
     allow,
     deny,
     rules: parsed.options.slice(1, -1).map(({ label }, index) => ({

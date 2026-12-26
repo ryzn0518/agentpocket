@@ -2,8 +2,92 @@ import type { HerdrDialog } from "../herdr/contracts.ts";
 import { readDialog } from "../herdr/dialog.ts";
 import { agentForApp } from "../herdr/presentation.ts";
 import { plainScreen } from "../herdr/screen.ts";
-import { terminalInput } from "../herdr/terminalInput.ts";
+import { terminalInput, type TerminalInput } from "../herdr/terminalInput.ts";
 import { inputQuestion } from "../vendor/collie/harness/codex/approval.ts";
+
+// A display-only projection of an already matched prompt. Never use the
+// display strings to decide which option, command or prefix to send.
+export interface CodexReview {
+  title: "执行命令" | "修改文件" | "发送终端输入";
+  environment: string;
+  reason: string;
+  code: string;
+  clipped: boolean;
+  input: TerminalInput | null;
+  tools?: { count: number; text: string };
+}
+
+export function inputReview(input: TerminalInput): CodexReview {
+  return {
+    title: "发送终端输入",
+    environment: input.info,
+    reason: input.standardWarning
+      ? "终端在沙箱外运行，会绕过受管网络代理。启动后，工作目录和终端状态可能已改变。"
+      : input.warning,
+    code: "",
+    clipped: false,
+    input,
+  };
+}
+
+function actionReview(subject: string, edit: boolean): CodexReview | null {
+  const marker = (
+    edit ? /^[ \t]*Destination:[ \t]+(?=\S)/m : /^[ \t]*\$[ \t]+(?=\S)/m
+  ).exec(subject);
+  if (!marker) return null;
+  // Extract fields only above the first command / destination. All subsequent
+  // lines, including apparent field names inside a heredoc, are literal.
+  let detail = subject.slice(0, marker.index).trim();
+  const environment = /^Environment:[ \t]+[^\n]+/.exec(detail)?.[0] ?? "";
+  detail = detail.slice(environment.length).trimStart();
+  const field = edit ? /^Description:[ \t]*/ : /^Reason:[ \t]*/;
+  const reason = field.test(detail)
+    ? detail
+        .replace(field, "")
+        .replace(
+          /([\p{Script=Han}，。！？、])\n[ \t]+(?=\p{Script=Han})/gu,
+          "$1",
+        )
+        .replace(/(\S)\n[ \t]+(?=\S)/gu, "$1 ")
+    : detail;
+  const code = subject.slice(marker.index + marker[0].length);
+  return {
+    title: edit ? "修改文件" : "执行命令",
+    environment,
+    reason:
+      edit && reason === "Apply proposed file edits"
+        ? "将修改以下文件"
+        : reason,
+    code,
+    clipped:
+      !edit && /\[(?:…|\.{3})[ \t]+\d+ lines?\]\s+\^a view all$/i.test(code),
+    input: null,
+  };
+}
+
+// Fold only contiguous tool records immediately before a verified request.
+// A reply, a patch or an unrecognised line ends the group.
+function previousOutput(rows: string[]) {
+  let start = rows.length;
+  let count = 0;
+  while (start) {
+    let i = start - 1;
+    while (i >= 0 && !plainScreen(rows[i]!).trim()) i--;
+    while (i >= 0 && /^\s{2,}[│└]/u.test(plainScreen(rows[i]!))) i--;
+    if (
+      i < 0 ||
+      !/^[•●] (?:Ran|Running) \S/u.test(plainScreen(rows[i]!).trim())
+    )
+      break;
+    count++;
+    start = i;
+  }
+  const before = rows.slice(0, start).join("\n");
+  const tools = count
+    ? { count, text: plainScreen(rows.slice(start).join("\n")).trimEnd() }
+    : undefined;
+  return { before, tools };
+}
 
 // Match shortcuts against the current screen without shortening its text.
 // The gateway, never the UI, owns the keystrokes.
@@ -50,10 +134,10 @@ export function codexApproval(
     dialog.question !== "Would you like to run the following command?"
   )
     return null;
-  const target = (
-    edit ? /^\s*Destination:\s*(\S.*)$/m : /^\s*\$[ \t]+(\S.*)$/m
-  ).exec(dialog.subject);
-  if (!target && !input) return null;
+  const review = input
+    ? inputReview(input)
+    : actionReview(dialog.subject, edit);
+  if (!review) return null;
   if (input && (dialog.rules?.length || parsed.ruleRows.length)) return null;
   const rows = text.split("\n");
   while (rows.length && !plainScreen(rows.at(-1)!).trim()) rows.pop();
@@ -82,8 +166,9 @@ export function codexApproval(
   return {
     rules,
     input,
+    review: { ...review, ...previousOutput(rows.slice(0, start)) },
     promptRows: rows.length - start,
-    title: input ? "发送终端输入" : edit ? "修改文件" : "执行命令",
+    title: review.title,
     allow,
     deny,
   };

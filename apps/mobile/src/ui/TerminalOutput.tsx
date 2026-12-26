@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type ComponentRef,
+  type ReactNode,
 } from "react";
 import {
   Keyboard,
@@ -77,6 +78,7 @@ export const TerminalOutput = memo(function TerminalOutput({
   conversation = false,
   permissionID,
   promptRows,
+  review,
   history,
   onFont,
   onImage,
@@ -91,6 +93,7 @@ export const TerminalOutput = memo(function TerminalOutput({
   conversation?: boolean;
   permissionID?: string;
   promptRows?: number;
+  review?: ReactNode;
   onFont?(size: number): void;
   onImage?(path: string, image?: SessionImage): void;
   imageLoader?(path: string, signal: AbortSignal): Promise<SessionImage>;
@@ -157,13 +160,14 @@ export const TerminalOutput = memo(function TerminalOutput({
   const unit = fontSize * fontScale * 0.61;
   const columns = wrap ? Math.max(12, Math.floor((width - 20) / unit)) : null;
   const permission = !!permissionID;
+  const hasReview = !!review;
   const blocks = useMemo(
     () =>
       terminalBlocks(
         parsed,
         columns,
         Boolean(onImage),
-        permission,
+        permission && !hasReview,
         conversation,
         reading || !wrap ? undefined : promptRows,
       ),
@@ -172,6 +176,7 @@ export const TerminalOutput = memo(function TerminalOutput({
       columns,
       Boolean(onImage),
       permission,
+      hasReview,
       conversation,
       reading,
       wrap,
@@ -198,6 +203,7 @@ export const TerminalOutput = memo(function TerminalOutput({
         color: palette.foreground,
       },
     ];
+    if (!blocks.length && hasReview) return null;
     if (!blocks.length)
       return (
         <Text style={[base, styles.rows, { color: palette.muted }]}>
@@ -435,6 +441,7 @@ export const TerminalOutput = memo(function TerminalOutput({
     imageLoader,
     bottom,
     permissionID,
+    hasReview,
   ]);
 
   useEffect(() => {
@@ -580,7 +587,24 @@ export const TerminalOutput = memo(function TerminalOutput({
         }}
       >
         {wrap ? (
-          <View style={styles.page}>{output}</View>
+          <View style={styles.page}>
+            {output}
+            {review && permissionID && (
+              <View
+                key={permissionID}
+                style={!!blocks.length && styles.withContext}
+                onLayout={({ nativeEvent }) => {
+                  prompt.current = {
+                    id: permissionID,
+                    y: nativeEvent.layout.y,
+                  };
+                  if (following.current) bottom();
+                }}
+              >
+                {review}
+              </View>
+            )}
+          </View>
         ) : (
           <ScrollView
             horizontal
@@ -652,6 +676,11 @@ const useStyles = themedStyles((colors) =>
   StyleSheet.create({
     container: { flex: 1 },
     page: { paddingVertical: 6, minWidth: "100%" },
+    withContext: {
+      marginTop: 16,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.sessionLine,
+    },
     rows: { paddingHorizontal: 10 },
     rule: { flexDirection: "row", alignItems: "center", gap: 7 },
     stroke: { minWidth: 8, height: 1, opacity: 0.55 },

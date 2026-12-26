@@ -17,6 +17,10 @@ it("renders quoted terminal input once without promoting a legacy preview into a
   expect(approval.input?.lines).toHaveLength(10);
   expect(approval.input?.lines[4]).toBe('  printf "%s\\n" "$BUILD_ID"');
   expect(approval.input?.lines.at(-1)).toBe("}");
+  expect(approval.review.input).toBe(approval.input);
+  expect(approval.review.before.trim()).toBe("上一条消息");
+  expect(approval.review.reason).toContain("沙箱外");
+  expect(approval.review.code).toBe("");
   expect(approval.allow.id).toBe("7");
   expect(approval.deny.id).toBe("6");
   expect(legacyInputPreview("codex", text)).toEqual(approval.input);
@@ -170,9 +174,18 @@ it("shows the original second choice but requires gateway support for confirmati
 });
 it("keeps separate two-choice, file and unrecognized rule cases", () => {
   const pair = sample("v0156-approval-exec-2opt");
-  expect(codexApproval("codex", pair.dialog, pair.text)?.rules).toEqual([]);
+  const once = codexApproval("codex", pair.dialog, pair.text)!;
+  expect(once.rules).toEqual([]);
+  expect(once.review.code).toMatch(/^cat [\s\S]*line one\n  line two\n  EOF$/);
+  expect(once.review.reason).toMatch(/^May I write/);
+  expect(once.review.tools?.count).toBe(1);
   const patch = sample("v0156-approval-patch");
   const { dialog, text } = patch;
+  const file = codexApproval("codex", dialog, text)!.review;
+  expect(file.title).toBe("修改文件");
+  expect(file.code).toMatch(/hello\.py$/);
+  expect(file.before).toContain("print");
+  expect(file.tools).toBeUndefined();
   expect(
     codexApproval("codex", { ...dialog, rules: dialog.ruleRows }, text)
       ?.rules[0],
@@ -188,4 +201,116 @@ it("keeps separate two-choice, file and unrecognized rule cases", () => {
     codexApproval("codex", { ...dialog, rules: parsed.ruleRows }, unknown)
       ?.rules[0]?.supported,
   ).toBe(false);
+});
+
+function command(text: string, remember = false) {
+  const previous = [
+    "› 统计文件大小",
+    "• 我会先检查资源目录。",
+    "",
+    "• Ran ls assets",
+    "  │ cover.png",
+    "  └ icon.png",
+    "",
+    "• Running python3 tools/report.py",
+  ].join("\n");
+  const screen = [
+    previous,
+    "",
+    "  Would you like to run the following command?",
+    "",
+    "  Environment: local",
+    "",
+    "  Reason: 比较两个版本的",
+    "  资源大小，输出报告。",
+    "",
+    "  $ " + text,
+    "",
+    "› 1. Yes, proceed (y)",
+    ...(remember
+      ? [
+          "  2. Yes, and don't ask again for commands that start with \x60python3 tools/report.py\x60 (p)",
+        ]
+      : []),
+    (remember ? "  3." : "  2.") +
+      " No, and tell Codex what to do differently (esc)",
+    "",
+    "  Press enter to confirm or esc to cancel",
+    "   ",
+  ].join("\n");
+  const parsed = readDialog("codex", screen)!;
+  const dialog = {
+    ...parsed,
+    id: "prompt",
+    options: parsed.options.map(({ label }, i) => ({
+      label,
+      id: i === 0 ? "permit" : "decline",
+    })),
+    rules: parsed.ruleRows.map(({ id, label }) => ({ id, label })),
+  };
+  return { dialog, screen, previous };
+}
+
+it("presents the same command and one-shot answers with two or three choices", () => {
+  const code = "python3 tools/report.py";
+  const choices = [false, true].map((remember) => {
+    const { dialog, screen, previous } = command(code, remember);
+    const result = codexApproval("codex", dialog, screen)!;
+    const { review } = result;
+    expect(review).toMatchObject({
+      title: "执行命令",
+      environment: "Environment: local",
+      reason: "比较两个版本的资源大小，输出报告。",
+      code,
+      clipped: false,
+      input: null,
+    });
+    expect(review.tools?.count).toBe(2);
+    expect(review.before + "\n" + review.tools?.text).toBe(previous);
+    expect(review.before).not.toContain("Running");
+    expect(review.code).not.toContain("Yes, proceed");
+    expect(result.rules).toHaveLength(Number(remember));
+    if (remember)
+      expect(result.rules[0]).toMatchObject({ supported: true, id: "2" });
+    return [result.allow.id, result.deny.id, review];
+  });
+  expect(choices[0]).toEqual(choices[1]);
+  expect(choices[0]?.slice(0, 2)).toEqual(["permit", "decline"]);
+});
+
+it("preserves shell escapes, inner labels and the upstream clipping marker", () => {
+  const code = [
+    "cat <<'END'",
+    "  Reason: keep this line",
+    "    $ printf '%s\\n' 'line one'",
+    "  Environment: elsewhere",
+    "  END",
+  ].join("\n");
+  for (const suffix of ["", "\n  [… 94 lines] ^a view all"]) {
+    const { dialog, screen } = command(code + suffix);
+    const result = codexApproval("codex", dialog, screen)!;
+    expect(result.review.clipped).toBe(Boolean(suffix));
+    expect(result.review.code).toBe(code + suffix);
+    expect(result.review.environment).toBe("Environment: local");
+    expect(
+      codexApproval("codex", dialog, screen.replace("line one", "other")),
+    ).toBeNull();
+  }
+});
+
+it("does not fold an intervening explanation or discard unfamiliar metadata", () => {
+  const { screen } = command("ls assets");
+  const changed = screen
+    .replace("  Would you", "• 这次会覆盖以前的报告。\n  Would you")
+    .replace("  Reason:", "  Target: staging\n  Reason:");
+  const parsed = readDialog("codex", changed)!;
+  const { review } = codexApproval(
+    "codex",
+    { ...parsed, id: "prompt" },
+    changed,
+  )!;
+  expect(review.tools).toBeUndefined();
+  expect(review.before).toContain("• 这次会覆盖以前的报告。");
+  expect(review.reason).toContain("Target: staging");
+  expect(review.reason).toContain("Reason:");
 });
