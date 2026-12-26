@@ -218,6 +218,7 @@ export class HerdrController {
 
   private follow(client: HerdrClient, agent: HerdrAgent, gateway: string) {
     const request = new AbortController();
+    let receivedFrame = false;
     this.subscription = request;
     this.update({ inputReady: false, dialog: null, menu: null });
     const current = () =>
@@ -230,18 +231,25 @@ export class HerdrController {
       this.subscription = null;
       this.recovery = request;
       this.retryStreamAt = Date.now() + 15000;
-      this.update({
-        inputReady: false,
-        dialog: null,
-        menu: null,
-        phase: "offline",
-        error: "正在重新连接窗口…",
-      });
+      if (!receivedFrame) {
+        // Use the same verified health + output path as a non-streaming
+        // window. A slow stream alone doesn't mean the Hub is offline.
+        this.opening = this.generation;
+      } else {
+        this.update({
+          inputReady: false,
+          dialog: null,
+          menu: null,
+          phase: "offline",
+          error: "正在重新连接窗口…",
+        });
+      }
       void this.syncAfterChange(request.signal);
     };
     void client
       .follow(gateway, agent, request.signal, (output) => {
         if (!current()) return;
+        receivedFrame = true;
         this.publish(agent, output);
       })
       .then(disconnected, disconnected);

@@ -429,20 +429,23 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
             .snapshot?.capabilities?.includes("terminal-events-v1")
         )
           void watch(current);
-        failures =
-          controller.getSnapshot().phase === "offline" ? failures + 1 : 0;
+        const screen = controller.getSnapshot();
+        failures = screen.phase === "offline" ? failures + 1 : 0;
+        // A stream still waiting for its first frame may already be falling
+        // back to polling. Don't schedule a 15 s gap after the initial read.
+        const streaming =
+          controller.following &&
+          (screen.inputReady || screen.history !== null);
         timer = setTimeout(
           () => void tick(current),
           failures
             ? ([1000, 3000, 6000][failures - 1] ?? 10_000)
-            : controller.getSnapshot().selected
-              ? controller.following
+            : screen.selected
+              ? streaming
                 ? 15000
                 : 2_000
               : eventConnected &&
-                  !controller
-                    .getSnapshot()
-                    .snapshot?.capabilities?.includes("rex-v1")
+                  !screen.snapshot?.capabilities?.includes("rex-v1")
                 ? 30_000
                 : 5_000,
         );

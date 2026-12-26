@@ -193,8 +193,14 @@ export class HerdrClient {
     const request = new AbortController();
     const abort = () => request.abort();
     signal.addEventListener("abort", abort, { once: true });
-    let timer = setTimeout(abort, 12000);
-    const receive = screenReceiver(gateway, agent, publish);
+    // Only a complete, validated frame establishes a usable stream. Waiting
+    // longer on headers or partial bytes delays the ordinary screen read.
+    let timer = setTimeout(abort, 1500);
+    let started = false;
+    const receive = screenReceiver(gateway, agent, (frame) => {
+      started = true;
+      publish(frame);
+    });
     const parse = frameLines(receive);
     const url =
       this.connection.origin +
@@ -205,7 +211,13 @@ export class HerdrClient {
       "&terminal_id=" +
       encodeURIComponent(agent.terminal_id);
     try {
-      const response = await this.fetcher(url, {
+      // Some native transports don't settle the headers promise on abort.
+      const cancelled = new Promise<undefined>((resolve) =>
+        request.signal.addEventListener("abort", () => resolve(undefined), {
+          once: true,
+        }),
+      );
+      const opening = this.fetcher(url, {
         method: "GET",
         headers: {
           Accept: "application/x-ndjson",
@@ -215,6 +227,12 @@ export class HerdrClient {
         credentials: "omit",
         signal: request.signal,
       });
+      const response = await Promise.race([opening, cancelled]);
+      if (!response || request.signal.aborted) {
+        // The native response may still arrive after the window was closed.
+        void opening.then((late) => late.body?.cancel()).catch(() => {});
+        return;
+      }
       if (
         !response.ok ||
         !response.body ||
@@ -223,16 +241,21 @@ export class HerdrClient {
       )
         throw new Error("窗口订阅不可用。");
       const reader = response.body.getReader();
+      // Aborting fetch alone may leave a pending reader.read() unresolved.
+      const cancelReader = () => void reader.cancel().catch(() => {});
+      request.signal.addEventListener("abort", cancelReader, { once: true });
       try {
         while (!request.signal.aborted) {
           const { done, value } = await reader.read();
           if (done || request.signal.aborted) break;
           parse(value);
+          if (!started) continue;
           clearTimeout(timer);
           timer = setTimeout(abort, 18000);
         }
       } finally {
-        void reader.cancel().catch(() => {});
+        request.signal.removeEventListener("abort", cancelReader);
+        if (!request.signal.aborted) cancelReader();
       }
     } finally {
       clearTimeout(timer);

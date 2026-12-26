@@ -1200,11 +1200,17 @@ it("does not publish a prepared dialog until gateway identity is known", async (
   expect(state.submissions).toBe(0);
 });
 
-async function streamingSession() {
+async function streamingSession(
+  options: {
+    waitForHeaders?: Promise<void>;
+    waitForHealth?: Promise<void>;
+  } = {},
+) {
   const { ports, state } = fixture();
   const requests: string[] = [];
   const streams: {
     send: (seq: number, text: string) => void;
+    chunk: (text: string) => void;
     close: () => void;
     signal: AbortSignal;
   }[] = [];
@@ -1215,6 +1221,7 @@ async function streamingSession() {
       requests.push(path);
       const ok = { ok: true, status: 200, url, json: async () => ({}) };
       if (path === "screen-stream") {
+        if (options.waitForHeaders) await options.waitForHeaders;
         const query = new URL(url).searchParams;
         return {
           ...ok,
@@ -1223,6 +1230,7 @@ async function streamingSession() {
               streams.push({
                 signal: init.signal,
                 close: () => stream.close(),
+                chunk: (text) => stream.enqueue(new TextEncoder().encode(text)),
                 send: (seq, text) =>
                   stream.enqueue(
                     new TextEncoder().encode(
@@ -1254,6 +1262,7 @@ async function streamingSession() {
           }),
         };
       }
+      if (path === "health") await options.waitForHealth;
       const response = await ports.fetch(url, init);
       if (path !== "agents") return response;
       const roster =
@@ -1287,6 +1296,8 @@ it("preloads blocked siblings, drops retired frames and enables approval only af
   const [first, second] = c.getSnapshot().snapshot!.agents;
   streams[0]!.send(1, "A");
   await vi.waitFor(() => expect(c.getSnapshot().output).toBe("A"));
+  // Queue a frame that will resolve after we leave this window.
+  streams[0]!.send(2, "late A");
   c.select(second!);
   expect(streams[0]!.signal.aborted).toBe(true);
   expect(c.getSnapshot()).toMatchObject({
@@ -1297,7 +1308,6 @@ it("preloads blocked siblings, drops retired frames and enables approval only af
   await c.sync(signal);
   expect(await c.answer("dialog-a", "0", signal)).toBe(false);
   expect(await c.send("wrong", signal)).toBe(false);
-  streams[0]!.send(2, "late A");
   streams[1]!.send(1, "B");
   await vi.waitFor(() => expect(c.getSnapshot().output).toBe("B"));
   expect(c.getSnapshot().inputReady).toBe(true);
@@ -1316,6 +1326,115 @@ it("preloads blocked siblings, drops retired frames and enables approval only af
     "screen-stream",
   ]);
   c.suspendScreens();
+});
+
+it.each(["missing headers", "empty body", "partial frame"])(
+  "recovers from %s using only a verified read of the same window",
+  async (failure) => {
+    vi.useFakeTimers();
+    try {
+      const headers = Promise.withResolvers<void>();
+      const { c, streams, state, requests } = await streamingSession(
+        failure === "missing headers"
+          ? { waitForHeaders: headers.promise }
+          : {},
+      );
+      await vi.advanceTimersByTimeAsync(1100);
+      if (failure === "partial frame") streams[0]!.chunk('\n{"seq":1');
+      await vi.advanceTimersByTimeAsync(399);
+      expect(c.getSnapshot()).toMatchObject({
+        inputReady: false,
+        dialog: null,
+        output: "",
+      });
+      expect(requests).not.toContain("output");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(c.following).toBe(false);
+      headers.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(streams[0]!.signal.aborted).toBe(true);
+      expect(() => streams[0]!.send(1, "retired")).toThrow();
+      expect(c.getSnapshot()).toMatchObject({
+        phase: "ready",
+        inputReady: true,
+        dialog: state.dialog,
+        output: state.screen,
+      });
+      expect(requests.filter((r) => r === "agents")).toHaveLength(1);
+      expect(requests.filter((r) => r === "output")).toHaveLength(1);
+      expect(requests.filter((r) => r === "health")).toHaveLength(1);
+      expect(state.submissions).toBe(0);
+      c.suspendScreens();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("never revives an approval from a delayed read after switching windows", async () => {
+  vi.useFakeTimers();
+  try {
+    const health = Promise.withResolvers<void>();
+    const { c, state, signal, requests } = await streamingSession({
+      waitForHealth: health.promise,
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(requests).toContain("output");
+    expect(c.getSnapshot()).toMatchObject({ inputReady: false, dialog: null });
+    expect(await c.answer("dialog-a", "0", signal)).toBe(false);
+    c.select(c.getSnapshot().snapshot!.agents[1]!);
+    health.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c.getSnapshot()).toMatchObject({
+      selected: { pane_id: "remote/t1" },
+      output: "",
+      dialog: null,
+      inputReady: false,
+    });
+    expect(state.submissions).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("cancels an unfinished stream on background without starting a fallback", async () => {
+  vi.useFakeTimers();
+  try {
+    const { c, streams, requests, state } = await streamingSession();
+    streams[0]!.chunk('{"seq":');
+    await vi.advanceTimersByTimeAsync(1000);
+    c.suspendScreens();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(streams[0]!.signal.aborted).toBe(true);
+    expect(c.getSnapshot()).toMatchObject({ inputReady: false, dialog: null });
+    expect(requests).not.toContain("output");
+    expect(requests).not.toContain("health");
+    expect(state.submissions).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps an established stream alive across idle heartbeats without extra screen reads", async () => {
+  vi.useFakeTimers();
+  try {
+    const { c, streams, requests } = await streamingSession();
+    streams[0]!.send(1, "live");
+    await vi.advanceTimersByTimeAsync(12000);
+    streams[0]!.chunk("\n");
+    await vi.advanceTimersByTimeAsync(17000);
+    expect(c.following).toBe(true);
+    expect(c.getSnapshot().output).toBe("live");
+    expect(requests).not.toContain("output");
+    c.suspendScreens();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("falls back on a broken stream and reconnects without replaying a write", async () => {
