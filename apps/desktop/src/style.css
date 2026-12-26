@@ -349,6 +349,26 @@ h3 {
 .stop {
   color: var(--danger);
 }
+.serviceUpdate {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+  padding: 0 4px;
+  font-size: 13px;
+}
+.serviceUpdate > svg {
+  color: var(--accent);
+  flex: none;
+}
+.serviceUpdate > div {
+  flex: 1;
+}
+.serviceUpdate small {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.5;
+}
 .primary,
 .danger {
   color: white;

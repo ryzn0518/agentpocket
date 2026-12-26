@@ -1,6 +1,6 @@
 [package]
 name = "agentpocket-hub"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 publish = false
 
@@ -14,6 +14,7 @@ sha2 = "0.10"
 subtle = "2"
 async-stream = "0.3"
 regex = "1"
+semver = "1"
 base64 = "0.22"
 imagesize = "0.14"
 wait-timeout = "0.2"

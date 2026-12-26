@@ -51,6 +51,31 @@ pub fn profiles(home: &Path) -> Vec<String> {
     names.sort_by_cached_key(|p| !service(p).as_deref().is_some_and(running));
     names
 }
+// Only offer a newer, bundled service to a profile the desktop already
+// controls. No network lookup and no migration from older launch formats.
+fn bundled_update(c: &Config) -> Option<&'static str> {
+    if !c.desktop_status || c.runtime != c.token_file.with_file_name("agentpocket-hub") {
+        return None;
+    }
+    let installed = semver::Version::parse(&c.version).ok()?;
+    let bundled = semver::Version::parse(crate::VERSION).ok()?;
+    bundled
+        .cmp_precedence(&installed)
+        .is_gt()
+        .then_some(crate::VERSION)
+}
+
+#[cfg(target_os = "macos")]
+pub fn update_from_bundle(home: &Path, p: &str, binary: &Path) -> Result<()> {
+    let c = config(home, p)?;
+    if !managed_unit(&unit(home, p), &c) || bundled_update(&c).is_none() {
+        return Err("没有可用的本机更新，请刷新服务状态");
+    }
+    // The existing updater checks the OS service and private socket again
+    // and rolls back failed staging. It never stops or starts the service.
+    let settings = serde_json::to_value(c).map_err(|_| "无法读取 Hub 配置")?;
+    install(home, p, binary, settings, InstallMode::Update, None)
+}
 fn duration(info: &str) -> Option<String> {
     let pid = service_pid(info)?;
     let time = run(
@@ -152,10 +177,16 @@ pub fn inspect(home: &Path, p: &str, pair: bool) -> Result<Value> {
         }
     });
     let endpoint = |name: &str, path: &Option<PathBuf>| socket(path).map(|ok| ok && !offline(name));
+    let version = v["version"].as_str().unwrap_or(&c.version);
+    let update = if managed && !foreground && version == c.version {
+        bundled_update(&c)
+    } else {
+        None
+    };
     Ok(json!({
         "profile":p, "running":up, "loaded":info.is_some(),
         "managed":managed && !foreground, "healthy":failed.is_none(),
-        "stats":v["stats"], "version":v["version"].as_str().unwrap_or(&c.version),
+        "stats":v["stats"], "version":version, "bundledUpdate":update,
         "rust":c.desktop_status,"lastClientSeconds":v["lastClientSeconds"],
         "uptime":info.as_deref().and_then(duration), "address":origin.ok(),
         "auto":c.auto(), "issue":issue,"tokenOk":token.is_ok(), "network":network_matches,
@@ -307,5 +338,73 @@ mod tests {
         assert!(!category(&format!("NetBird {token}"))
             .unwrap()
             .contains(token));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_upgrades_only_an_older_stopped_managed_service() {
+        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+        // Short path for macOS sockaddr_un. No real job or service is created.
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let home = temp.path();
+        let p = "fixture-update";
+        let dir = root(home).join(p);
+        let file = dir.join("config.json");
+        let bundle = home.join("bundle");
+        fs::write(&bundle, b"old").unwrap();
+        prepare(
+            home,
+            p,
+            &bundle,
+            json!({
+                "format":1, "profile":p, "bind":"127.0.0.1", "port":8789,
+                "socket":home.join("demo.sock"), "rexSocket":home.join("rex.sock"),
+                "rexBin":home.join("sample-rex"), "bindMode":"manual"
+            }),
+        )
+        .unwrap();
+        let c = config(home, p).unwrap();
+        let original = serde_json::to_value(&c).unwrap();
+        let token = c.token().unwrap();
+        fs::write(&bundle, b"new").unwrap();
+        for version in [
+            crate::VERSION,
+            "99.1.0",
+            "invalid",
+            &format!("{}+local", crate::VERSION),
+        ] {
+            let mut data = original.clone();
+            data["version"] = json!(version);
+            fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
+            assert!(bundled_update(&config(home, p).unwrap()).is_none());
+            assert!(update_from_bundle(home, p, &bundle).is_err());
+        }
+        let mut old = original.clone();
+        old["version"] = json!("0.1.3");
+        fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+        let unit = unit(home, p);
+        let saved = fs::read(&unit).unwrap();
+        fs::write(&unit, b"not a managed LaunchAgent").unwrap();
+        assert!(update_from_bundle(home, p, &bundle).is_err());
+        fs::write(&unit, saved).unwrap();
+        let socket = dir.join(".ap.sock");
+        let live = UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(update_from_bundle(home, p, &bundle).is_err());
+        assert_eq!(fs::read(&c.runtime).unwrap(), b"old");
+        assert_eq!(serde_json::to_value(config(home, p).unwrap()).unwrap(), old);
+        drop(live);
+        let status = inspect(home, p, false).unwrap();
+        assert_eq!(status["bundledUpdate"], crate::VERSION);
+        assert_eq!(status["running"], false);
+        assert!(!status.to_string().contains(&token));
+        update_from_bundle(home, p, &bundle).unwrap();
+        let after = config(home, p).unwrap();
+        assert!(after.token().unwrap() == token);
+        assert_eq!(serde_json::to_value(after).unwrap(), original);
+        assert_eq!(fs::read(&c.runtime).unwrap(), b"new");
+        let status = inspect(home, p, false).unwrap();
+        assert_eq!(status["running"], false);
+        assert!(status["bundledUpdate"].is_null());
     }
 }

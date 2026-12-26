@@ -15,7 +15,14 @@ async fn hub(
     if window.label() != "main"
         || (matches!(
             op.as_str(),
-            "pair" | "create" | "start" | "stop" | "restart" | "openNetBird" | "installGuide"
+            "pair"
+                | "create"
+                | "start"
+                | "stop"
+                | "restart"
+                | "update"
+                | "openNetBird"
+                | "installGuide"
         ) && !window.is_focused().unwrap_or(false))
     {
         return Err("请在主窗口操作".into());
@@ -24,13 +31,22 @@ async fn hub(
     tauri::async_runtime::spawn_blocking(move || match op.as_str() {
         #[cfg(target_os = "macos")]
         "netBirdInstalled" | "openNetBird" | "installGuide" => netbird::shortcut(&home, &op),
-        "create" => {
+        "create" | "update" => {
             let _guard = ACTION.try_lock().map_err(|_| "正在处理其他操作")?;
             let binary = app
                 .path()
                 .resource_dir()
                 .map_err(|_| "Hub 组件不可用")?
                 .join("agentpocket-hub");
+            if op == "update" {
+                #[cfg(target_os = "macos")]
+                {
+                    hub::update_from_bundle(&home, &profile, &binary)?;
+                    return hub::inspect(&home, &profile, false);
+                }
+                #[cfg(not(target_os = "macos"))]
+                return Err("当前平台不支持桌面更新");
+            }
             let name = hub::provision(&home, &profile, &binary)?;
             Ok(Value::String(name))
         }

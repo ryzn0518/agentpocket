@@ -47,6 +47,7 @@ type Status = {
   address: string | null;
   auto: boolean;
   version: string;
+  bundledUpdate: string | null;
   rust: boolean;
   lastClientSeconds: number | null;
   stats: null | {
@@ -66,12 +67,13 @@ const tabs = [
   ["logs", "运行日志", IconFileText],
 ] as const;
 type Tab = (typeof tabs)[number][0];
-type Action = "start" | "stop" | "restart";
+type Action = "start" | "stop" | "restart" | "update";
 const actions = {
   create: "新建",
   start: "启动",
   stop: "停止",
   restart: "重启",
+  update: "更新",
 };
 function call<T>(op: string, profile = "") {
   return invoke<T>("hub", { op, profile });
@@ -301,6 +303,7 @@ function App() {
     [message, error] = useState(""),
     [updated, time] = useState(""),
     [working, busy] = useState(false),
+    [installed, setInstalled] = useState(""),
     [action, confirm] = useState<Action | "create" | null>(null),
     [code, qr] = useState<Code | null>(null),
     [logs, lines] = useState<Logs>([[], []]);
@@ -338,6 +341,8 @@ function App() {
       const result = await call<Status>(op, profile);
       if (epoch.current !== id) return;
       set(result);
+      if (op === "update") setInstalled(result.version);
+      else if (result.loaded || result.running) setInstalled("");
       time(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
       if (!result.healthy || result.address !== code?.origin) hide();
     } catch (e) {
@@ -448,12 +453,15 @@ function App() {
   function choose(p: string) {
     hide();
     set(null);
+    setInstalled("");
     lines([[], []]);
     select(p);
     time("");
     confirm(null);
   }
   const ready = s?.healthy && s.network;
+  const canUpdate =
+    s?.managed && s.bundledUpdate && !s.loaded && !s.running && s.tokenOk;
   const client =
     typeof s?.lastClientSeconds === "number" && s.lastClientSeconds < 60
       ? "近 1 分钟有客户端通过认证"
@@ -611,12 +619,43 @@ function App() {
                 </button>
               </div>
             </section>
-            {s.issue && (
-              <p className="note warn">
-                <IconAlertCircle />
-                {s.issue}
+            {s.bundledUpdate && s.managed && s.tokenOk ? (
+              <div className="serviceUpdate" role="status">
+                <IconArrowUpRight />
+                <div>
+                  <strong>
+                    Hub 服务 {s.version} → {s.bundledUpdate}
+                  </strong>
+                  <small>
+                    {canUpdate
+                      ? "更新后点「启动」，手机可沿用原配对。"
+                      : "桌面应用已带新版服务。先点「停止」再更新，原配对会保留。"}
+                  </small>
+                </div>
+                {canUpdate && (
+                  <button disabled={working} onClick={() => confirm("update")}>
+                    更新服务
+                  </button>
+                )}
+              </div>
+            ) : installed &&
+              installed === s.version &&
+              !s.running &&
+              !s.loaded ? (
+              <p className="note" role="status">
+                <IconCircleCheck />
+                已更新到 {s.version}，点「启动」恢复手机连接。
               </p>
-            )}
+            ) : null}
+            {s.issue &&
+              (s.running ||
+                !s.tokenOk ||
+                (!s.bundledUpdate && installed !== s.version)) && (
+                <p className="note warn">
+                  <IconAlertCircle />
+                  {s.issue}
+                </p>
+              )}
             <div className="heading">
               <h3>会话概况</h3>
               <small>{s.stats && "共 " + s.stats.total + " 个"}</small>
@@ -740,9 +779,11 @@ function App() {
                     ? "使用「" + profile + "」关联的终端服务。"
                     : "使用当前网络和本机的默认 Herdr 服务。") +
                   "分配独立端口和令牌，需重新扫码配对。创建后点启动，后续登录时自动运行。"
-                : action === "start"
-                  ? "将启动这份配置对应的后台服务。"
-                  : "会中断手机与当前 Hub 的连接，Herdr 和 Rex 会话继续运行。"}
+                : action === "update"
+                  ? `将这份配置的服务从 ${s?.version} 更新至 ${s?.bundledUpdate}。保留端口、令牌和终端配置。更新完成后，请手动启动服务。`
+                  : action === "start"
+                    ? "将启动这份配置对应的后台服务。"
+                    : "会中断手机与当前 Hub 的连接，Herdr 和 Rex 会话继续运行。"}
             </p>
             <div className="controls">
               <div className="space" />
@@ -752,7 +793,7 @@ function App() {
               </button>
               <button
                 className={action === "stop" ? "danger" : "primary"}
-                disabled={working}
+                disabled={working || (action === "update" && !canUpdate)}
                 onClick={() => {
                   confirm(null);
                   void (action === "create" ? create() : refresh(action));
