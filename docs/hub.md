@@ -65,6 +65,23 @@ Rex 支持终端列表、输出、历史、单行文字和按键。触屏授权�
 - 新建时可用 `--socket` 指定 Herdr Core socket 的绝对路径，用 `--port` 更换端口，用 `--bind` 固定本机的 NetBird IPv4。`127.0.0.1` 只适合本机调试。
 - `uninstall` 移除选定的托管服务，保留令牌和配置。它不会撤销已复制的凭据。
 
+## macOS 合并旧服务
+
+如果之前为不同 NetBird 网络各装了一个 Hub，可以保留一个后台项。新网络直接在[桌面端](desktop.md#一台-mac-使用多个网络)添加。
+
+下例保留 `studio`，将 `lab` 的网络并入其中。两边都要是自动绑定、网络名称不同的 macOS 托管 Hub，使用相同的 NetBird 客户端和 Herdr / Rex 配置。来源服务只能有一个网络。先停止这两个 Hub，已经停止的跳过。使用同一个新版程序执行以下命令。
+
+```sh
+agentpocket-hub update --profile studio
+agentpocket-hub merge-network --profile studio --from lab
+agentpocket-hub start --profile studio
+agentpocket-hub doctor --profile studio
+```
+
+合并会移除 `lab` 的登录启动项，将其令牌移入 `studio` 的私有目录。旧服务的配置和停用的启动文件留在 Hub 目录的 `.merged-` 备份中。两个网络都沿用原有的配对名称、端口和令牌。以后只管理 `studio`，包括用 `pair --profile studio` 显示当前网络的配对码。
+
+合并后，系统设置里的旧条目可能还会短暂显示。[苹果的说明](https://developer.apple.com/documentation/servicemanagement/updating-your-app-package-installer-to-use-the-new-service-management-api)提到，macOS 会在系统维护时清理已删除的记录。可以先用 `agentpocket-hub status` 确认当前服务，无需为此重置其他应用的后台权限。
+
 ## 更新
 
 先用原管理工具停止要更新的那一份服务。然后运行新编译的程序。以下示例使用 `default`，其他配置应替换成实际名称。

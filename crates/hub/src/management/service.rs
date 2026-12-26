@@ -93,12 +93,16 @@ pub fn control(home: &Path, p: &str, op: &str) -> Result<()> {
     }
     let info = service(p);
     if op != "stop" {
-        let net = c
-            .auto()
-            .then(|| network(c.netbird_cli.as_deref()))
-            .flatten();
-        if !local(c.address(net.as_ref(), None)?) {
-            return Err("NetBird 地址不可用");
+        // Managed auto-bound services can start idle while waiting for
+        // one of their configured networks. Keep legacy checks intact.
+        if !c.auto() || (c.version != crate::VERSION && c.networks.is_empty()) {
+            let net = c
+                .auto()
+                .then(|| network(c.netbird_cli.as_deref()))
+                .flatten();
+            if !local(c.address(net.as_ref(), None)?) {
+                return Err("NetBird 地址不可用");
+            }
         }
         c.token()?;
     }

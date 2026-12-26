@@ -36,7 +36,9 @@ pnpm desktop:build
 open "target/release/bundle/macos/AgentPocket Hub.app"
 ```
 
-左下角的按钮能打开 NetBird，未安装时会打开[官方下载指南](https://docs.netbird.io/get-started/install/macos)。首次使用点「新建」并确认，再点「启动」。已有配置直接选用。桌面端会自动选择空闲端口，请按实际端口配置 NetBird 策略。
+左下角的按钮能打开 NetBird，未安装时会打开[官方下载指南](https://docs.netbird.io/get-started/install/macos)。首次使用点「新建」并确认，再点「启动」。桌面端会自动选择空闲端口，请按实际端口配置 NetBird 策略。
+
+Mac 上[一个 Hub 就能管理多个 NetBird 网络](docs/desktop.md#一台-mac-使用多个网络)。在 NetBird 切换网络后，回到 Hub 点「添加」。每个网络单独配对一次，以后 Hub 会自动跟随当前网络。
 
 看到「运行正常」后，点「手机配对 → 显示配对码」。退出桌面应用后，Hub 服务仍会运行。
 

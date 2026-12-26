@@ -41,6 +41,12 @@ Use `--profile NAME` when managing multiple configurations. `install` sets up a 
 - `--socket` selects a Herdr Core socket by absolute path. `--port` changes the listener port. `--bind` selects a local NetBird IPv4 address or loopback for local testing.
 - To upgrade, stop the profile with the installed manager, then use the new binary to run `update --profile NAME` followed by `start --profile NAME`. If address and credentials are unchanged, your existing phone pairing still works.
 
+### One Mac, multiple NetBird networks
+
+In NetBird, switch to another named profile. In AgentPocket Hub, choose **添加** (Add) next to NetBird and confirm the name. One macOS service follows the active profile, with a separate port setting and token for each network. It waits on unknown networks. On the phone, select the saved connection for that network.
+
+To combine two existing macOS services, stop both and use the new binary to run `update --profile studio`, `merge-network --profile studio --from lab`, then `start --profile studio`. Both must use automatic binding, distinct named networks and the same terminal and NetBird settings. The source must have a single network. This removes the extra LaunchAgent and preserves both pairings.
+
 ## Experimental Rex IDE support
 
 Start Rex and pass its CLI path when creating a profile.

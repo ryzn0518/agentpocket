@@ -8,6 +8,8 @@ use std::{
     process::Command,
 };
 pub mod management;
+mod networks;
+pub use networks::NetworkBinding;
 pub mod server;
 
 #[derive(Clone, Deserialize, serde::Serialize)]
@@ -26,6 +28,8 @@ pub struct Config {
     #[serde(rename = "netbirdCLI")]
     pub netbird_cli: Option<PathBuf>,
     pub netbird_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<NetworkBinding>,
     pub bind_mode: Option<String>,
     #[serde(default)]
     pub desktop_status: bool,
@@ -134,7 +138,7 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         let c = self;
         let bad = "Hub 配置无效";
-        if c.format != 1
+        if !c.valid_networks()
             || !valid_profile(&c.profile)
             || !private(c.bind)
             || c.port == 0

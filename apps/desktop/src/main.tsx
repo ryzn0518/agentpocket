@@ -39,6 +39,10 @@ type Status = {
   healthy: boolean;
   managed: boolean;
   network: boolean;
+  networks: string[];
+  currentNetwork: string | null;
+  activeProfile: string | null;
+  waiting: boolean;
   herdr: boolean | null;
   rex: boolean | null;
   tokenOk: boolean;
@@ -59,7 +63,7 @@ type Status = {
   };
 };
 type Logs = [string, number][][];
-type Code = { rows: string[]; origin: string };
+type Code = { rows: string[]; origin: string; profile: string };
 const tabs = [
   ["overview", "运行概览", IconLayoutDashboard],
   ["pair", "手机配对", IconQrcode],
@@ -75,8 +79,8 @@ const actions = {
   restart: "重启",
   update: "更新",
 };
-function call<T>(op: string, profile = "") {
-  return invoke<T>("hub", { op, profile });
+function call<T>(op: string, profile = "", expected?: string) {
+  return invoke<T>("hub", { op, profile, expected });
 }
 function NetBirdShortcut({ conceal }: { conceal: () => void }) {
   const [installed, setInstalled] = useState<boolean | null>(null);
@@ -196,13 +200,21 @@ function QR({ code }: { code: Code }) {
   return <canvas aria-label="含访问令牌的配对二维码" ref={ref} />;
 }
 function Checks({ s, full = false }: { s: Status; full?: boolean }) {
-  const rows: [typeof IconNetwork, string, boolean | null, string, string][] = [
+  const rows: [
+    typeof IconNetwork,
+    string,
+    boolean | null,
+    string,
+    string,
+    string?,
+  ][] = [
     [
       IconNetwork,
       "NetBird",
       s.network,
       "当前网络与监听地址匹配",
       "检查 NetBird 是否连接到原网络",
+      "请连接已添加的网络，或添加当前网络",
     ],
     [
       IconServer,
@@ -210,6 +222,7 @@ function Checks({ s, full = false }: { s: Status; full?: boolean }) {
       s.healthy,
       "已在本机核对进程、端口和令牌",
       s.running ? "检查端口、令牌与 Hub 版本" : "请启动当前配置的 Hub",
+      "网络就绪后自动开始监听",
     ],
     [
       IconTerminal2,
@@ -243,29 +256,42 @@ function Checks({ s, full = false }: { s: Status; full?: boolean }) {
         s.tokenOk,
         "本机令牌格式和权限正常",
         "检查令牌文件和权限",
+        "连接后检查对应网络的令牌",
       ],
     );
   return (
     <div className="panel rows">
-      {rows.map(([Icon, name, ok, good, bad]) => (
-        <div className="row" key={name}>
-          <Icon />
-          <strong>{name}</strong>
-          <span className="detail">
-            {ok === null ? "当前配置未启用" : ok ? good : bad}
-          </span>
-          <span className={"state " + (ok === null ? "" : ok ? "ok" : "warn")}>
-            {ok === null ? (
-              <IconMinus />
-            ) : ok ? (
-              <IconCircleCheck />
-            ) : (
-              <IconCircleX />
-            )}
-            {ok === null ? "未配置" : ok ? "正常" : "未通过"}
-          </span>
-        </div>
-      ))}
+      {rows.map(([Icon, name, ok, good, bad, pending]) => {
+        const waiting = s.waiting && pending;
+        const neutral = waiting || ok === null;
+        return (
+          <div className="row" key={name}>
+            <Icon />
+            <strong>{name}</strong>
+            <span className="detail">
+              {waiting || (ok === null ? "当前配置未启用" : ok ? good : bad)}
+            </span>
+            <span className={"state " + (neutral ? "" : ok ? "ok" : "warn")}>
+              {waiting ? (
+                <IconClock />
+              ) : ok === null ? (
+                <IconMinus />
+              ) : ok ? (
+                <IconCircleCheck />
+              ) : (
+                <IconCircleX />
+              )}
+              {waiting
+                ? "等待中"
+                : ok === null
+                  ? "未配置"
+                  : ok
+                    ? "正常"
+                    : "未通过"}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -344,7 +370,12 @@ function App() {
       if (op === "update") setInstalled(result.version);
       else if (result.loaded || result.running) setInstalled("");
       time(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
-      if (!result.healthy || result.address !== code?.origin) hide();
+      if (
+        !result.healthy ||
+        result.address !== code?.origin ||
+        result.activeProfile !== code?.profile
+      )
+        hide();
     } catch (e) {
       if (epoch.current === id) {
         hide();
@@ -363,10 +394,15 @@ function App() {
     busy(true);
     lock.current = true;
     try {
-      const created = await call<string>("create", profile);
+      const created = await call<string>(
+        "create",
+        profile,
+        s?.currentNetwork ?? undefined,
+      );
       setProfiles(await call<string[]>("profiles"));
       choose(created);
       navigate("overview");
+      if (created === profile) set(await call<Status>("status", created));
     } catch (e) {
       error(String(e));
     } finally {
@@ -384,6 +420,7 @@ function App() {
       if (
         id === pairId.current &&
         c.origin === s?.address &&
+        c.profile === s?.activeProfile &&
         document.hasFocus()
       )
         qr(c);
@@ -442,14 +479,18 @@ function App() {
     };
     const id = setInterval(
       check,
-      tab === "pair" ? 5000 : tab === "logs" ? 6500 : 20000,
+      tab === "pair" || s?.waiting || (s?.networks?.length ?? 0) > 1
+        ? 5000
+        : tab === "logs"
+          ? 6500
+          : 20000,
     );
     window.addEventListener("focus", check);
     return () => {
       clearInterval(id);
       window.removeEventListener("focus", check);
     };
-  }, [profile, tab, code]);
+  }, [profile, tab, code, s?.waiting, s?.networks?.length]);
   function choose(p: string) {
     hide();
     set(null);
@@ -466,7 +507,19 @@ function App() {
     typeof s?.lastClientSeconds === "number" && s.lastClientSeconds < 60
       ? "近 1 分钟有客户端通过认证"
       : "近 1 分钟暂无客户端请求";
-  const state = s?.issue ? (s.running ? "需要检查" : "已停止") : "运行正常";
+  const names = s?.networks ?? [];
+  const sharing = !!s?.auto && !!s.managed && names.length > 0;
+  const configured = !!s?.currentNetwork && names.includes(s.currentNetwork);
+  const adding = action === "create" && !!profile;
+  const canAdd =
+    sharing && !!s?.currentNetwork && !configured && !s?.bundledUpdate;
+  const state = s?.waiting
+    ? "等待网络"
+    : s?.issue
+      ? s.running
+        ? "需要检查"
+        : "已停止"
+      : "运行正常";
   return (
     <>
       <aside>
@@ -474,32 +527,68 @@ function App() {
           <img src="icon.png" width="41" height="41" alt="" />
           AgentPocket Hub
         </div>
-        <div className="profile">
-          <label>Hub 配置</label>
-          <button
-            className="link"
-            disabled={working || profiles === null}
-            onClick={() => confirm("create")}
-          >
-            新建
-          </button>
-        </div>
-        <div className="select">
-          <IconDeviceDesktop />
-          <select
-            aria-label="Hub 配置"
-            value={profile}
-            disabled={working || !profiles?.length}
-            onChange={(e) => choose(e.target.value)}
-          >
-            {profiles?.length ? (
-              profiles.map((p) => <option key={p}>{p}</option>)
-            ) : (
-              <option>暂无配置</option>
-            )}
-          </select>
-          <IconChevronDown />
-        </div>
+        {(!sharing || (profiles?.length ?? 0) > 1) && (
+          <>
+            <div className="profile">
+              <label>Hub 配置</label>
+              {!profile && (
+                <button
+                  className="link"
+                  disabled={working || profiles === null}
+                  onClick={() => confirm("create")}
+                >
+                  新建
+                </button>
+              )}
+            </div>
+            <div className="select">
+              <IconDeviceDesktop />
+              <select
+                aria-label="Hub 配置"
+                value={profile}
+                disabled={working || !profiles?.length}
+                onChange={(e) => choose(e.target.value)}
+              >
+                {profiles?.length ? (
+                  profiles.map((p) => <option key={p}>{p}</option>)
+                ) : (
+                  <option>暂无配置</option>
+                )}
+              </select>
+              <IconChevronDown />
+            </div>
+          </>
+        )}
+        {sharing && (
+          <section className="networks" aria-label="已添加的 NetBird 网络">
+            <div className="profile">
+              <label>NetBird 网络</label>
+              <button
+                className="link"
+                disabled={working}
+                onClick={() => confirm("create")}
+              >
+                添加
+              </button>
+            </div>
+            <ul>
+              {names.map((name) => (
+                <li
+                  key={name}
+                  className={name === s.currentNetwork ? "current" : ""}
+                >
+                  <i
+                    className={
+                      name === s.currentNetwork && s.healthy ? "online" : ""
+                    }
+                  />
+                  <span title={name}>{name}</span>
+                  {name === s.currentNetwork && <small>当前</small>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         <nav>
           {tabs.map(([page, name, Icon]) => (
             <button
@@ -519,9 +608,11 @@ function App() {
             {s
               ? s.healthy
                 ? "Hub 在线"
-                : s.running
-                  ? "Hub 异常"
-                  : "Hub 已停止"
+                : s.waiting
+                  ? "等待网络"
+                  : s.running
+                    ? "Hub 异常"
+                    : "Hub 已停止"
               : profiles?.length === 0
                 ? "尚未配置 Hub"
                 : "等待检测"}
@@ -582,10 +673,19 @@ function App() {
                 </div>
                 <div>
                   <h2>{state}</h2>
-                  <p className="mono">{s.address || "暂无可用的监听地址"}</p>
+                  <p className="mono">
+                    {s.address ||
+                      (s.waiting
+                        ? "尚未监听，已添加的网络连上后自动恢复"
+                        : "暂无可用的监听地址")}
+                  </p>
                 </div>
                 <div className="space" />
-                <button className="primary" onClick={() => navigate("pair")}>
+                <button
+                  className="primary"
+                  disabled={!ready}
+                  onClick={() => navigate("pair")}
+                >
                   <IconQrcode />
                   手机配对
                 </button>
@@ -653,7 +753,18 @@ function App() {
                 (!s.bundledUpdate && installed !== s.version)) && (
                 <p className="note warn">
                   <IconAlertCircle />
-                  {s.issue}
+                  {s.waiting && canAdd
+                    ? "当前网络「" + s.currentNetwork + "」还没有添加。"
+                    : s.issue}
+                  {s.waiting && canAdd && (
+                    <button
+                      className="link"
+                      disabled={working}
+                      onClick={() => confirm("create")}
+                    >
+                      添加网络
+                    </button>
+                  )}
                 </p>
               )}
             <div className="heading">
@@ -663,7 +774,9 @@ function App() {
             {s.stats ? (
               <Summary stats={s.stats} />
             ) : (
-              <p className="sub">暂时无法获取会话统计</p>
+              <p className="sub">
+                {s.waiting ? "连接后显示会话统计" : "暂时无法获取会话统计"}
+              </p>
             )}
             <div className="heading">
               <h3>连接状态</h3>
@@ -768,39 +881,48 @@ function App() {
         {action && (
           <>
             <h2>
-              {action === "create"
-                ? "新建独立的 AgentPocket Hub"
-                : actions[action] + "Hub「" + profile + "」"}
+              {adding
+                ? canAdd
+                  ? "添加网络「" + s?.currentNetwork + "」"
+                  : "如何添加网络"
+                : action === "create"
+                  ? "新建独立的 AgentPocket Hub"
+                  : actions[action] + "Hub「" + profile + "」"}
               ？
             </h2>
             <p>
-              {action === "create"
-                ? (profile
-                    ? "使用「" + profile + "」关联的终端服务。"
-                    : "使用当前网络和本机的默认 Herdr 服务。") +
-                  "分配独立端口和令牌，需重新扫码配对。创建后点启动，后续登录时自动运行。"
-                : action === "update"
-                  ? `将这份配置的服务从 ${s?.version} 更新至 ${s?.bundledUpdate}。保留端口、令牌和终端配置。更新完成后，请手动启动服务。`
-                  : action === "start"
-                    ? "将启动这份配置对应的后台服务。"
-                    : "会中断手机与当前 Hub 的连接，Herdr 和 Rex 会话继续运行。"}
+              {adding
+                ? canAdd
+                  ? "这个网络将使用现有 Hub 和终端。首次连接时，请用手机扫描该网络的配对码。原有网络的配对不受影响。"
+                  : s?.bundledUpdate
+                    ? "请先把 Hub 服务更新到桌面应用附带的版本。"
+                    : "先在 NetBird 切换到要添加的网络，再回到这里点「添加」。以后切换已添加的网络时，Hub 会自动跟随。"
+                : action === "create"
+                  ? "使用当前网络和本机的默认 Herdr 服务。创建后点启动，后续登录时自动运行。其他网络可以添加到同一份 Hub。"
+                  : action === "update"
+                    ? `将这份配置的服务从 ${s?.version} 更新至 ${s?.bundledUpdate}。保留端口、令牌和终端配置。更新完成后，请手动启动服务。`
+                    : action === "start"
+                      ? "将启动这份配置对应的后台服务。"
+                      : "会中断手机与当前 Hub 的连接，Herdr 和 Rex 会话继续运行。"}
             </p>
             <div className="controls">
               <div className="space" />
               <button autoFocus onClick={() => confirm(null)}>
                 <IconX />
-                取消
+                {adding && !canAdd ? "知道了" : "取消"}
               </button>
-              <button
-                className={action === "stop" ? "danger" : "primary"}
-                disabled={working || (action === "update" && !canUpdate)}
-                onClick={() => {
-                  confirm(null);
-                  void (action === "create" ? create() : refresh(action));
-                }}
-              >
-                确认{actions[action]}
-              </button>
+              {(!adding || canAdd) && (
+                <button
+                  className={action === "stop" ? "danger" : "primary"}
+                  disabled={working || (action === "update" && !canUpdate)}
+                  onClick={() => {
+                    confirm(null);
+                    void (action === "create" ? create() : refresh(action));
+                  }}
+                >
+                  确认{adding ? "添加" : actions[action]}
+                </button>
+              )}
             </div>
           </>
         )}

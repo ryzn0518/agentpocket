@@ -11,6 +11,7 @@ async fn hub(
     window: tauri::WebviewWindow,
     op: String,
     profile: String,
+    expected: Option<String>,
 ) -> Result<Value, String> {
     if window.label() != "main"
         || (matches!(
@@ -47,8 +48,15 @@ async fn hub(
                 #[cfg(not(target_os = "macos"))]
                 return Err("当前平台不支持桌面更新");
             }
-            let name = hub::provision(&home, &profile, &binary)?;
-            Ok(Value::String(name))
+            if !profile.is_empty() {
+                hub::add_network(
+                    &home,
+                    &profile,
+                    expected.as_deref().ok_or("请先选择 NetBird 网络")?,
+                )?;
+                return Ok(Value::String(profile));
+            }
+            Ok(Value::String(hub::provision(&home, &binary)?))
         }
         "initialTab" => Ok(Value::String(
             if std::env::args().nth(1).as_deref() == Some("--pair") {
@@ -64,12 +72,15 @@ async fn hub(
             if let Some(tray) = app.tray_by_id("hub") {
                 let state = if v["healthy"] == true {
                     "在线"
+                } else if v["waiting"] == true {
+                    "等待网络"
                 } else if v["running"] == true {
                     "需检查"
                 } else {
                     "已停止"
                 };
-                let _ = tray.set_tooltip(Some(format!("AgentPocket Hub · {profile} · {state}")));
+                let current = v["currentNetwork"].as_str().unwrap_or(&profile);
+                let _ = tray.set_tooltip(Some(format!("AgentPocket Hub · {current} · {state}")));
             }
             Ok(v)
         }

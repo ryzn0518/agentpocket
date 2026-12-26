@@ -97,7 +97,7 @@ AgentPocket 服务绑定的是 Mac 自己的 NetBird IPv4，因此这里需要�
 
 ## 2. 启动 AgentPocket Hub
 
-Mac 可用 [AgentPocket Hub 桌面应用](desktop.md#从源码构建)，从左下角打开或下载 NetBird。连接目标网络并打开 Herdr 后，点「新建」并确认，接着点「启动」。如果已有配置，直接选择它即可。请核对实际端口，桌面端可能选择其他空闲端口。
+Mac 可用 [AgentPocket Hub 桌面应用](desktop.md#从源码构建)，从左下角打开或下载 NetBird。首次连接目标网络并打开 Herdr 后，点「新建」并确认，接着点「启动」。已有 Hub 时，[在同一服务上添加网络](desktop.md#一台-mac-使用多个网络)即可。请核对实际端口，桌面端可能选择其他空闲端口。
 
 首次通过命令行安装，可以从 [Hub 发布页](https://github.com/ryzn0518/agentpocket/releases/latest) 下载并检查 `install.sh`，在它所在的目录执行以下命令。已有仓库源码也可以直接在仓库根目录执行。已在桌面端启动 Hub 的用户可跳过这一步。升级旧版请先看[更新步骤](hub.md#更新)。
 

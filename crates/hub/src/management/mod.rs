@@ -12,6 +12,8 @@ use std::{
 };
 
 mod install;
+mod networks;
+pub use networks::{add_network, merge_network};
 mod service;
 use install::prepare;
 pub use install::{install, InstallMode};
@@ -104,7 +106,7 @@ fn code(name: &str, addr: &str, token: &str) -> Result<Value> {
                 .collect::<String>()
         })
         .collect::<Vec<_>>();
-    Ok(json!({"rows":rows,"origin":addr}))
+    Ok(json!({"rows":rows,"origin":addr,"profile":name}))
 }
 fn socket(p: &Option<PathBuf>) -> Option<bool> {
     p.as_ref().map(|p| UnixStream::connect(p).is_ok())
@@ -119,8 +121,11 @@ pub fn inspect(home: &Path, p: &str, pair: bool) -> Result<Value> {
     let net = (!c.bind.is_loopback())
         .then(|| network(c.netbird_cli.as_deref()))
         .flatten();
-    let active = c
-        .address(net.as_ref(), if up { Some(c.bind) } else { None })
+    let selected = c.on_network(net.as_ref());
+    let active = selected
+        .as_ref()
+        .map_err(|e| *e)
+        .and_then(|binding| binding.address(net.as_ref(), up.then_some(binding.bind)))
         .and_then(|ip| {
             if local(ip) {
                 Ok(ip)
@@ -128,11 +133,12 @@ pub fn inspect(home: &Path, p: &str, pair: bool) -> Result<Value> {
                 Err("监听地址已不属于本机")
             }
         });
-    let origin = active.map(|ip| format!("http://{ip}:{}", c.port));
+    let binding = selected.as_ref().unwrap_or(&c);
+    let origin = active.map(|ip| format!("http://{ip}:{}", binding.port));
     let network_matches = net.as_ref().is_some_and(|n| Some(n.address) == active.ok());
-    let token = c.token();
+    let token = binding.token();
     let status = (|| -> Result<Value> {
-        let address = std::net::SocketAddr::from((active?, c.port));
+        let address = std::net::SocketAddr::from((active?, binding.port));
         if !c.desktop_status {
             return Err("需要先将此配置升级为 AgentPocket Hub");
         }
@@ -141,13 +147,13 @@ pub fn inspect(home: &Path, p: &str, pair: bool) -> Result<Value> {
         }
         token.as_ref().map_err(|e| *e)?;
         if foreground {
-            return crate::server::monitor::inspect(&c, address, None, !pair);
+            return crate::server::monitor::inspect(binding, address, None, !pair);
         }
         let pid = info
             .as_deref()
             .and_then(service_pid)
             .ok_or("未找到 Hub 进程")?;
-        crate::server::monitor::query(&c, address, pid, !pair)
+        crate::server::monitor::query(binding, address, pid, !pair)
     })();
     if pair {
         status?;
@@ -155,10 +161,10 @@ pub fn inspect(home: &Path, p: &str, pair: bool) -> Result<Value> {
             return Err("当前网络无法配对，请先检查 NetBird 和 Hub 状态");
         }
         let credential = token?;
-        if c.token()? != credential {
+        if binding.token()? != credential {
             return Err("凭据已更改，请重新显示配对码");
         }
-        return code(p, &origin?, &credential);
+        return code(&binding.profile, &origin?, &credential);
     }
     let failed = status.as_ref().err().copied();
     let v = status.unwrap_or_default();
@@ -183,6 +189,11 @@ pub fn inspect(home: &Path, p: &str, pair: bool) -> Result<Value> {
     } else {
         None
     };
+    let current_network = net
+        .as_ref()
+        .filter(|n| n.connected)
+        .and_then(|n| n.profile.as_deref());
+    let waiting = up && c.auto() && active.is_err();
     Ok(json!({
         "profile":p, "running":up, "loaded":info.is_some(),
         "managed":managed && !foreground, "healthy":failed.is_none(),
@@ -190,6 +201,8 @@ pub fn inspect(home: &Path, p: &str, pair: bool) -> Result<Value> {
         "rust":c.desktop_status,"lastClientSeconds":v["lastClientSeconds"],
         "uptime":info.as_deref().and_then(duration), "address":origin.ok(),
         "auto":c.auto(), "issue":issue,"tokenOk":token.is_ok(), "network":network_matches,
+        "networks":c.network_names(),"currentNetwork":current_network,"waiting":waiting,
+        "activeProfile":if network_matches && failed.is_none() { Some(&binding.profile) } else { None },
         "herdr":endpoint("Herdr",&c.socket), "rex":endpoint("Rex",&c.rex_socket)
     }))
 }
@@ -267,44 +280,26 @@ pub fn logs(home: &Path, p: &str) -> Result<Value> {
     Ok(json!(groups))
 }
 
-// Provision a separate launch agent. Never replace a running service, its
-// listener, the existing CLI launcher or any credentials.
-pub fn provision(home: &Path, from: &str, binary: &Path) -> Result<String> {
-    let source = if from.is_empty() {
-        None
-    } else {
-        Some(config(home, from)?)
-    };
-    let net = network(source.as_ref().and_then(|c| c.netbird_cli.as_deref()))
+// First-time desktop setup only. Further networks share this service.
+pub fn provision(home: &Path, binary: &Path) -> Result<String> {
+    if !profiles(home).is_empty() {
+        return Err("请在已有 Hub 上添加网络");
+    }
+    let net = network(None)
         .filter(|n| n.connected && local(n.address))
         .ok_or("请先连接 NetBird")?;
-    if let Some(c) = &source {
-        if c.address(Some(&net), None)? != net.address {
-            return Err("请先选择当前网络对应的配置");
-        }
-    }
-    let p = if from.is_empty() {
-        "default".to_string()
-    } else {
-        format!("hub-{}", &from[..from.len().min(27)])
-    };
+    let p = "default".to_string();
     if root(home).join(&p).exists() || unit(home, &p).exists() || service(&p).is_some() {
         return Err("已存在同名 Hub 配置，请选择已有配置");
     }
     let port = (8787..=8887)
-        .find(|port| {
-            source.as_ref().is_none_or(|c| c.port != *port)
-                && std::net::TcpListener::bind((net.address, *port)).is_ok()
-        })
+        .find(|port| std::net::TcpListener::bind((net.address, *port)).is_ok())
         .ok_or("没有可用的 Hub 端口")?;
-    let core = match &source {
-        Some(c) => c.socket.clone(),
-        None => Some(home.join(".local/state/herdr-core/default/default.sock")),
-    };
-    if source.is_none() && socket(&core) != Some(true) {
+    let core = Some(home.join(".local/state/herdr-core/default/default.sock"));
+    if socket(&core) != Some(true) {
         return Err("请先打开默认 Herdr Core 服务");
     }
-    let settings = json!({"format":1,"profile":p,"bind":net.address,"port":port,"bindMode":"auto","netbirdProfile":net.profile,"netbirdCLI":source.as_ref().and_then(|c|c.netbird_cli.as_ref()),"socket":core,"rexBin":source.as_ref().and_then(|c|c.rex_bin.as_ref()),"rexSocket":source.as_ref().and_then(|c|c.rex_socket.as_ref())});
+    let settings = json!({"format":1,"profile":p,"bind":net.address,"port":port,"bindMode":"auto","netbirdProfile":net.profile,"socket":core});
     prepare(home, &p, binary, settings)?;
     Ok(p)
 }

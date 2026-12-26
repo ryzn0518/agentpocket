@@ -36,7 +36,9 @@ pnpm desktop:build
 open "target/release/bundle/macos/AgentPocket Hub.app"
 ```
 
-The button at the bottom left opens NetBird or its [official installation guide](https://docs.netbird.io/get-started/install/macos). Select an existing profile or click **新建** (New), confirm, then click **启动** (Start). The Mac app selects a free port, so check the actual port when configuring NetBird.
+The button at the bottom left opens NetBird or its [official installation guide](https://docs.netbird.io/get-started/install/macos). On first use click **新建** (New), confirm, then click **启动** (Start). Check the port the Mac app selected when configuring NetBird.
+
+One Mac Hub follows [multiple named NetBird networks](docs/hub.en.md#one-mac-multiple-netbird-networks). Switch networks in NetBird, then click **添加** (Add) in Hub. Pair the phone once per network.
 
 When the app shows **运行正常** (Healthy), choose **手机配对 → 显示配对码** (Pair phone → Show code). Hub keeps running after you quit the app.
 

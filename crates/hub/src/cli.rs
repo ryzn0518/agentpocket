@@ -15,6 +15,7 @@ const HELP: &str = r#"AgentPocket Hub
   agentpocket-hub install [--dry-run] [options]    Install and start a profile
   agentpocket-hub init [--dry-run] [options]       Configure foreground use only
   agentpocket-hub update [--profile NAME]          Upgrade a stopped profile in place
+  agentpocket-hub merge-network --profile NAME --from OTHER   Merge two stopped macOS services
   agentpocket-hub start|stop|restart|status|doctor|logs|uninstall [--profile NAME]
   agentpocket-hub pair [--profile NAME]           Show QR and code in a private terminal
   agentpocket-hub run [--profile NAME]            Start in the foreground
@@ -33,6 +34,7 @@ fn parse<'a>(op: &str, argv: &'a [String]) -> Result<Options<'a>> {
     while let Some(arg) = iter.next() {
         let key = arg.as_str();
         let value = match key {
+            "--from" if op == "merge-network" => iter.next().ok_or(BAD)?.as_str(),
             "--dry-run" if create => "",
             "--profile" => iter.next().ok_or(BAD)?.as_str(),
             "--bind" | "--port" | "--socket" | "--rex-bin" | "--rex-socket" | "--token-file"
@@ -147,14 +149,19 @@ fn pair(home: &Path, p: &str) -> Result<()> {
     if !std::io::stdout().is_terminal() {
         return Err("配对码含访问令牌，请在交互式终端中执行 pair");
     }
-    let c = hub::config(home, p)?;
+    let owner = hub::config(home, p)?;
+    let net = owner
+        .auto()
+        .then(|| network(owner.netbird_cli.as_deref()))
+        .flatten();
+    let c = owner.on_network(net.as_ref())?;
     let token = c.token()?;
     let info = hub::inspect(home, p, true)?;
     let origin = info["origin"].as_str().ok_or(BAD)?;
-    if c.token()? != token {
+    if info["profile"] != c.profile || c.token()? != token {
         return Err("令牌已改变，请重新配对");
     }
-    let code = hub::connection_code(p, origin, &token);
+    let code = hub::connection_code(&c.profile, origin, &token);
     let qr = QrCode::new(&code).map_err(|_| "无法生成配对码")?;
     println!(
         "仅供本人扫码，请勿分享或截图。\n{}\n{}",
@@ -181,7 +188,7 @@ pub fn execute(args: &[String]) -> Result<Option<Config>> {
             return Config::load(Path::new(&args[2])).map(Some)
         }
         "run" | "install" | "setup" | "init" | "update" | "status" | "doctor" | "pair"
-        | "start" | "stop" | "restart" | "uninstall" | "logs" => (),
+        | "merge-network" | "start" | "stop" | "restart" | "uninstall" | "logs" => (),
         _ => return Err(BAD),
     }
     let opts = parse(op, &args[1..])?;
@@ -229,6 +236,13 @@ pub fn execute(args: &[String]) -> Result<Option<Config>> {
                 _ => "pair",
             };
             println!("AgentPocket Hub · {p}\nagentpocket-hub {next} --profile {p}");
+        }
+        "merge-network" => {
+            if !opts.contains_key("--profile") {
+                return Err(BAD);
+            }
+            hub::merge_network(&home, &p, opts.get("--from").ok_or(BAD)?)?;
+            println!("已合并网络并移除原独立服务。启动主 Hub 后将自动匹配网络。");
         }
         "pair" => pair(&home, &p)?,
         "run" => return hub::config(&home, &p).map(Some),

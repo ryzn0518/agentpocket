@@ -1,7 +1,7 @@
 //! The desktop and the CLI install the same standalone binary per profile.
 use super::*;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use tempfile::NamedTempFile;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -12,7 +12,7 @@ pub enum InstallMode {
     Update,  // replace a stopped installation
 }
 const WRITE_ERROR: &str = "无法写入 Hub 配置或程序";
-fn stage(path: &Path, data: &[u8], mode: u32) -> Result<NamedTempFile> {
+pub(super) fn stage(path: &Path, data: &[u8], mode: u32) -> Result<NamedTempFile> {
     let mut file =
         NamedTempFile::new_in(path.parent().ok_or(WRITE_ERROR)?).map_err(|_| WRITE_ERROR)?;
     file.write_all(data).map_err(|_| WRITE_ERROR)?;
@@ -22,7 +22,7 @@ fn stage(path: &Path, data: &[u8], mode: u32) -> Result<NamedTempFile> {
     file.as_file().sync_all().map_err(|_| WRITE_ERROR)?;
     Ok(file)
 }
-fn private_dir(dir: &Path) -> Result<()> {
+pub(super) fn private_dir(dir: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .mode(0o700)
         .recursive(true)
@@ -120,9 +120,16 @@ pub fn install(
         .create(true)
         .truncate(false)
         .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(dir.join(".install.lock"))
         .map_err(|_| WRITE_ERROR)?;
     lock.try_lock().map_err(|_| "此配置正在安装或更新")?;
+    // Enrollment may have finished after the caller read the old settings.
+    // Never overwrite an added network with a stale update snapshot.
+    if update && config(home, p)?.networks != cfg.networks {
+        return Err("网络列表已更改，请刷新后重新更新");
+    }
     let mut changes = Vec::new();
     let result = (|| -> Result<()> {
         if managed {
