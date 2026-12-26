@@ -4,6 +4,7 @@ await mkdir("dist", { recursive: true });
 await build({
   entryPoints: ["src/main.tsx"],
   bundle: true,
+  loader: { ".png": "dataurl" },
   outfile: "dist/app.js",
   minify: true,
   format: "iife",

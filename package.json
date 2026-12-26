@@ -1,7 +1,7 @@
 {
   "name": "agentpocket",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.8",
   "packageManager": "pnpm@10.12.1",
   "engines": {
     "node": ">=24"
@@ -14,7 +14,7 @@
     "hub:build": "bash scripts/build-native.sh hub",
     "hub": "cargo run --locked -p agentpocket-hub --",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --dir apps/mobile test",
+    "test": "pnpm --dir apps/mobile test && pnpm --dir apps/desktop test:ui",
     "test:hub": "cargo test --locked -p agentpocket-hub",
     "test:protocol": "pnpm hub:build && node --experimental-transform-types protocol/mobile.mjs",
     "format": "prettier --write .",

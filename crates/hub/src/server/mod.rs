@@ -31,6 +31,8 @@ mod menu;
 pub mod monitor;
 mod rex;
 mod stream;
+#[cfg(target_os = "macos")]
+pub mod workspace;
 
 #[derive(Debug, Clone, Copy)]
 struct Fail(u16, &'static str, bool);
@@ -401,10 +403,16 @@ fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_-:".contains(&c))
 }
 async fn write(State(s): State<App>, Path(op): Path<String>, Json(v): Json<V>) -> R<Json<V>> {
-    s.verify_hub(&v)?;
     if !matches!(op.as_str(), "answer" | "prompt" | "input" | "keys" | "menu") {
         return Err(BAD);
     }
+    submit(s, op, v).await
+}
+
+// Phone and desktop writes share the same lock and receipt history. Only
+// the local workspace can construct a "reply" to an identified Agent.
+async fn submit(s: App, op: String, v: V) -> R<Json<V>> {
+    s.verify_hub(&v)?;
     let id = v["request_id"]
         .as_str()
         .filter(|s| valid_id(s))
@@ -435,6 +443,8 @@ async fn write(State(s): State<App>, Path(op): Path<String>, Json(v): Json<V>) -
 }
 impl Service {
     async fn apply(&self, op: &str, v: V, w: &mut Writes) -> R<()> {
+        let reply = op == "reply";
+        let op = if reply { "prompt" } else { op };
         let t: Target = serde_json::from_value(v.clone()).map_err(|_| BAD)?;
         if op == "menu" {
             return self.apply_menu(&t, &v, w).await;
@@ -491,6 +501,13 @@ impl Service {
             return self.rex_write(&t, op, &text, keys).await;
         }
         let mut raw = self.current(&t).await?;
+        if reply
+            && !raw["status"]["app"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(STALE);
+        }
         if op == "answer" {
             let screen = self.live_screen(&t, &raw).await?;
             let latest = self.current(&t).await?;

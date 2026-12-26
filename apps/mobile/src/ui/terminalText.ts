@@ -84,6 +84,26 @@ export function terminalBlocks(
   const lines = terminalLines(text, columns);
   const values = lines.map(lineText);
   const rows = highlightRows(lines, values);
+  if (compact && !literal && columns !== null) {
+    // Claude can paint the entire user turn or wrap its final clause
+    // under the prompt marker. This affects conversation layout only.
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      if (!/^[❯›] (?!\d+[.)]\s)\S/u.test(values[i]!)) continue;
+      const bg = row.segments[0]?.bg;
+      if (bg && row.segments.every((s) => !s.text.trim() || s.bg === bg))
+        row.band = "prompt";
+      if (
+        row.band === "prompt" &&
+        /[,，]$/u.test(values[i]!) &&
+        /^  [\p{Ll}\p{Script=Han}]/u.test(values[i + 1] ?? "") &&
+        !values[i + 2]?.trim() &&
+        !rows[i + 1]?.band
+      ) {
+        rows[i + 1]!.band = "prompt";
+      }
+    }
+  }
   const promptStart = literal && promptRows ? lines.length - promptRows : -1;
   // Anchor each picture to its last mention, never to the live prompt.
   // Scan backwards so prepending history cannot displace a newer preview.
@@ -179,7 +199,18 @@ export function terminalBlocks(
 // Leave numbered choices, shell quotes and multi-row picks in the mirror.
 export function messageText(segments: AnsiSegment[]) {
   const value = segments.map((s) => s.text).join("");
-  return /^[ \t]*[›❯][ \t]+(?!\d+[.)]\s)(\S[^\n]*)$/u.exec(value)?.[1] ?? null;
+  const [first, continuation, ...other] = value.split("\n");
+  const message = /^[ \t]*[›❯][ \t]+(?!\d+[.)]\s)(\S[^\n]*)$/u.exec(
+    first!,
+  )?.[1];
+  if (!message || other.length) return null;
+  if (continuation === undefined) return message;
+  if (
+    !/[,，]$/u.test(message) ||
+    !/^  [\p{Ll}\p{Script=Han}]/u.test(continuation)
+  )
+    return null;
+  return message + (message.endsWith("，") ? "" : " ") + continuation.slice(2);
 }
 
 export function scaledFont(size: number, scale: number) {

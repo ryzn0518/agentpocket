@@ -6,6 +6,36 @@ use tauri::{menu::MenuBuilder, tray::TrayIconBuilder, Emitter, Manager};
 mod netbird;
 static ACTION: Mutex<()> = Mutex::new(());
 #[tauri::command]
+async fn workspace(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    profile: String,
+    request: Value,
+) -> Result<Value, String> {
+    let reading = matches!(request["op"].as_str(), Some("list" | "screen"));
+    if window.label() != "main"
+        || !window.is_visible().unwrap_or(false)
+        || (!reading && !window.is_focused().unwrap_or(false))
+    {
+        return Err("请在主窗口操作".into());
+    }
+    let home = app.path().home_dir().map_err(|_| "无法定位用户目录")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            hub::workspace(&home, &profile, request)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (home, profile, request);
+            Err("工作台仅支持 Mac")
+        }
+    })
+    .await
+    .map_err(|_| "本机请求中断，请核对会话")?
+    .map_err(String::from)
+}
+#[tauri::command]
 async fn hub(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -59,10 +89,10 @@ async fn hub(
             Ok(Value::String(hub::provision(&home, &binary)?))
         }
         "initialTab" => Ok(Value::String(
-            if std::env::args().nth(1).as_deref() == Some("--pair") {
-                "pair"
-            } else {
-                "overview"
+            match std::env::args().nth(1).as_deref() {
+                Some("--pair") => "pair",
+                Some("--sessions") => "sessions",
+                _ => "overview",
             }
             .into(),
         )),
@@ -111,14 +141,20 @@ fn main() {
         for name in hub::profiles(&home) {
             match hub::inspect(&home, &name, false) {
                 Ok(v) => {
+                    // Report readiness only. Never print terminal IDs, names or output.
+                    #[cfg(target_os = "macos")]
+                    let workspace = v["managed"] == true
+                        && v["running"] == true
+                        && v["bundledUpdate"].is_null()
+                        && hub::workspace(&home, &name, serde_json::json!({"op":"list"}))
+                            .is_ok_and(|r| r["ok"] == true && r["data"]["agents"].is_array());
+                    #[cfg(not(target_os = "macos"))]
+                    let workspace = false;
+                    let recent = v["lastClientSeconds"].as_u64().is_some_and(|age| age < 60);
                     println!(
-                    "running={} healthy={} network={} stats={} managed={} rust={} recent_client={}",
-                    v["running"],
-                    v["healthy"],
-                    v["network"],
-                    v["stats"].is_object(),
-                    v["managed"],v["rust"], v["lastClientSeconds"].as_u64().is_some_and(|age|age<60)
-                )
+                        "running={} healthy={} network={} stats={} managed={} rust={} recent_client={recent} workspace={workspace}",
+                        v["running"], v["healthy"], v["network"], v["stats"].is_object(), v["managed"], v["rust"]
+                    );
                 }
                 Err(e) => eprintln!("{e}"),
             }
@@ -126,11 +162,12 @@ fn main() {
         return;
     }
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![hub])
+        .invoke_handler(tauri::generate_handler![hub, workspace])
         .setup(|app| {
             let menu = MenuBuilder::new(app)
                 .text("overview", "打开 AgentPocket Hub")
                 .separator()
+                .text("sessions", "会话工作台")
                 .text("pair", "手机配对…")
                 .text("check", "连接诊断")
                 .text("logs", "运行日志")
@@ -166,7 +203,11 @@ fn main() {
     app.run(|handle, event| {
         #[cfg(target_os = "macos")]
         if matches!(event, tauri::RunEvent::Reopen { .. }) {
-            show(handle, "overview")
+            if let Some(w) = handle.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
         }
     });
 }

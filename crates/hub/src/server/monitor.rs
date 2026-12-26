@@ -10,19 +10,20 @@ use std::{
 };
 use tokio::net::UnixListener;
 
+#[derive(Clone)]
 pub struct Monitor(pub(super) App);
 pub struct Listener {
     app: App,
-    socket: Option<StatusSocket>,
+    socket: Option<PrivateSocket>,
     address: SocketAddr,
 }
-struct StatusSocket {
-    listener: UnixListener,
+pub(super) struct PrivateSocket {
+    pub(super) listener: UnixListener,
     file: PathBuf,
     created: fs::Metadata,
 }
 
-impl Drop for StatusSocket {
+impl Drop for PrivateSocket {
     fn drop(&mut self) {
         // Unlink while our listener is still open. A rapid restart must not
         // have to probe a closing listener or remove a replacement socket.
@@ -32,13 +33,14 @@ impl Drop for StatusSocket {
 
 const BAD_PATH: &str = "本机状态接口不可用，请检查 Hub 配置目录和权限";
 const UNAVAILABLE: &str = "本机 Hub 尚未就绪，请刷新或检查运行日志";
-fn path(cfg: &Config) -> LocalResult<PathBuf> {
+const STATUS: &str = ".ap.sock";
+fn path(cfg: &Config, name: &str) -> LocalResult<PathBuf> {
     let dir = cfg.token_file.parent().ok_or(BAD_PATH)?;
     let meta = fs::symlink_metadata(dir).map_err(|_| BAD_PATH)?;
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
         return Err(BAD_PATH);
     }
-    Ok(dir.join(".ap.sock"))
+    Ok(dir.join(name))
 }
 fn owned_socket(meta: &fs::Metadata) -> bool {
     meta.file_type().is_socket()
@@ -54,33 +56,38 @@ fn unlink_same_socket(file: &Path, original: &fs::Metadata) -> LocalResult<()> {
     fs::remove_file(file).map_err(|_| BAD_PATH)
 }
 
+impl PrivateSocket {
+    pub(super) fn bind(cfg: &Config, name: &str) -> LocalResult<Self> {
+        let file = path(cfg, name)?;
+        if let Ok(meta) = fs::symlink_metadata(&file) {
+            if !owned_socket(&meta)
+                || !matches!(std::os::unix::net::UnixStream::connect(&file), Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                return Err(BAD_PATH);
+            }
+            unlink_same_socket(&file, &meta)?;
+        }
+        let listener = UnixListener::bind(&file).map_err(|_| BAD_PATH)?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(|_| BAD_PATH)?;
+        let created = fs::symlink_metadata(&file).map_err(|_| BAD_PATH)?;
+        if !owned_socket(&created) {
+            return Err(BAD_PATH);
+        }
+        Ok(Self {
+            listener,
+            file,
+            created,
+        })
+    }
+}
 impl Monitor {
     pub fn bind(self, address: SocketAddr) -> LocalResult<Listener> {
         let app = self.0;
-        let socket = if app.cfg.desktop_status {
-            let file = path(&app.cfg)?;
-            if let Ok(meta) = fs::symlink_metadata(&file) {
-                if !owned_socket(&meta)
-                    || !matches!(std::os::unix::net::UnixStream::connect(&file), Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused)
-                {
-                    return Err(BAD_PATH);
-                }
-                unlink_same_socket(&file, &meta)?;
-            }
-            let listener = UnixListener::bind(&file).map_err(|_| BAD_PATH)?;
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(|_| BAD_PATH)?;
-            let created = fs::symlink_metadata(&file).map_err(|_| BAD_PATH)?;
-            if !owned_socket(&created) {
-                return Err(BAD_PATH);
-            }
-            Some(StatusSocket {
-                listener,
-                file,
-                created,
-            })
-        } else {
-            None
-        };
+        let socket = app
+            .cfg
+            .desktop_status
+            .then(|| PrivateSocket::bind(&app.cfg, STATUS))
+            .transpose()?;
         Ok(Listener {
             app,
             socket,
@@ -160,25 +167,31 @@ pub fn query(cfg: &Config, address: SocketAddr, pid: u32, summary: bool) -> Loca
     inspect(cfg, address, Some(pid), summary)
 }
 pub(crate) fn active(cfg: &Config) -> bool {
-    path(cfg).is_ok_and(|p| {
-        fs::symlink_metadata(&p).is_ok_and(|m| owned_socket(&m))
-            && std::os::unix::net::UnixStream::connect(p).is_ok()
-    })
+    let live = |name: &str| {
+        path(cfg, name).is_ok_and(|p| {
+            fs::symlink_metadata(&p).is_ok_and(|m| owned_socket(&m))
+                && std::os::unix::net::UnixStream::connect(p).is_ok()
+        })
+    };
+    // A foreground Hub waiting for NetBird can still own the local workspace.
+    #[cfg(target_os = "macos")]
+    if live(super::workspace::SOCKET) {
+        return true;
+    }
+    live(STATUS)
 }
 // Foreground runs have no launchd/systemd PID. Always check the actual peer.
-pub(crate) fn inspect(
+pub(super) fn connect(
     cfg: &Config,
-    address: SocketAddr,
+    name: &str,
     expected_pid: Option<u32>,
-    summary: bool,
-) -> LocalResult<V> {
-    use std::io::{Read, Write};
+) -> LocalResult<(std::os::unix::net::UnixStream, u32)> {
     use std::os::fd::AsRawFd;
-    let file = path(cfg)?;
+    let file = path(cfg, name)?;
     if !fs::symlink_metadata(&file).is_ok_and(|m| owned_socket(&m)) {
         return Err(UNAVAILABLE);
     }
-    let mut s = std::os::unix::net::UnixStream::connect(&file).map_err(|_| UNAVAILABLE)?;
+    let s = std::os::unix::net::UnixStream::connect(&file).map_err(|_| UNAVAILABLE)?;
     #[cfg(target_os = "macos")]
     let pid = {
         let mut peer: libc::pid_t = 0;
@@ -227,6 +240,16 @@ pub(crate) fn inspect(
     if expected_pid.is_some_and(|expected| pid != expected) {
         return Err("Hub 进程已变化，请刷新");
     }
+    Ok((s, pid))
+}
+pub(crate) fn inspect(
+    cfg: &Config,
+    address: SocketAddr,
+    expected_pid: Option<u32>,
+    summary: bool,
+) -> LocalResult<V> {
+    use std::io::{Read, Write};
+    let (mut s, pid) = connect(cfg, STATUS, expected_pid)?;
     s.set_read_timeout(Some(Duration::from_secs(if summary { 5 } else { 2 })))
         .map_err(|_| UNAVAILABLE)?;
     s.set_write_timeout(Some(Duration::from_secs(1)))

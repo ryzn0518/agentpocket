@@ -4,11 +4,13 @@
 
 # AgentPocket
 
-**Keep working in Claude Code and Codex from your phone.**
+**Use the same Claude Code or Codex session on your phone and Mac.**
 
 You asked Codex to run the tests before you left. On the way out, you remember dark mode. Open the same terminal on your phone and ask it to check that, too. If Claude Code is waiting for permission on another machine, you can review the command on your phone.
 
 Your phone connects to **AgentPocket Hub** over NetBird. Pair once to reach the local and remote terminals already connected to Herdr on that host. You can also connect Rex.
+
+Back at your Mac, open **会话工作台** (Sessions) in AgentPocket Hub. Press `⌥↓` to jump to the next session that needs attention. Review a command, approve it once or decline it. Press `⌘↩` to send a reply.
 
 Claude Code and Codex manage their own conversation context. Herdr manages the terminals. If your phone disconnects, you can reconnect to the same running session. AgentPocket cannot reconstruct a session that has ended.
 
@@ -28,7 +30,7 @@ Open [Herdr](https://herdr.dev/download/) on your Mac or Linux host. Connect it 
 
 ### 1. Start Hub on your computer
 
-**On macOS**, the AgentPocket Hub app shows session counts and connection diagnostics, manages the background service and displays a pairing code. Install the Xcode Command Line Tools, stable Rust, Node.js 24+ and pnpm 10.12.1.
+**On macOS**, AgentPocket Hub includes the session workspace, connection diagnostics, background service controls and phone pairing. Install the Xcode Command Line Tools, stable Rust, Node.js 24+ and pnpm 10.12.1.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -44,6 +46,8 @@ When the app shows **运行正常** (Healthy), choose **手机配对 → 显示�
 
 <details>
 <summary>Preview the Mac app</summary>
+
+![Mac workspace with sample sessions, terminal output and a one-time approval](docs/assets/desktop-workspace.png)
 
 ![AgentPocket Hub on macOS showing sample session counts, connection checks and a NetBird shortcut](docs/assets/desktop-overview.png)
 
@@ -88,7 +92,7 @@ You can also paste the full text code from `pair` or [enter the Hub address and 
 
 ## Repository layout
 
-The phone sends HTTP requests over NetBird. Hub checks the bearer token and forwards each request to local Herdr Core or Rex. Herdr manages its own remote connections. The desktop app and CLI share the same Rust service management code.
+The phone sends HTTP requests over NetBird. The Mac workspace connects to the same Rust Hub over a private Unix socket. Hub checks credentials and forwards requests to local Herdr Core or Rex. Both clients share the same terminal checks and approval receipts. Herdr manages its own remote connections.
 
 | Directory                      | Purpose                                               |
 | ------------------------------ | ----------------------------------------------------- |
@@ -100,7 +104,7 @@ The phone sends HTTP requests over NetBird. Hub checks the bearer token and forw
 
 ## Roadmap
 
-- **Reliability.** Recover from network drops, open sessions faster, preserve the full approval context and verify builds on physical iOS and Android devices.
+- **Mac and iPhone.** Verify reconnection, time to first output and handoffs between devices. Next on the desktop are pending-session notifications, file previews and code diffs.
 - **More terminal controls.** Expand multi-select and multi-step prompts, test Rex refresh across windows, multiline input and events, and document file support across Herdr Core versions.
 - **Under consideration.** TestFlight distribution, starting agents from a phone and browsing Rex chat history.
 

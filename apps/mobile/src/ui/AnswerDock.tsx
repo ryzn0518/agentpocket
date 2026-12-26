@@ -198,28 +198,45 @@ export function AnswerDock({
             {reviewing && details && (
               <View style={styles.line}>
                 <View style={styles.equal}>
-                  {rules.map((rule) => (
+                  {approval.provider === "Claude Code" && rules.length > 0 ? (
                     <Pressable
-                      key={rule.id}
                       accessibilityRole="button"
-                      accessibilityHint={
-                        rule.supported ? rule.scope : "打开终端按键，手动选择"
-                      }
+                      accessibilityHint="打开原终端按键，不会自动发送选项"
                       style={styles.ruleLink}
-                      onPress={() => requestRule(rule)}
+                      onPress={onKeyboard}
                       disabled={disabled}
                     >
                       <Text style={styles.linkText}>
-                        {rules.length > 1 && rule.id + " "}
-                        {rule.supported ? "允许并记住…" : "在终端选择其他选项"}
+                        在终端选择{" "}
+                        {rules.length > 1 ? "2–" + (rules.length + 1) : "2"}
                       </Text>
-                      {rules.length > 1 && (
-                        <Text style={[styles.caption, styles.equal]}>
-                          {rule.scope}
-                        </Text>
-                      )}
                     </Pressable>
-                  ))}
+                  ) : (
+                    rules.map((rule) => (
+                      <Pressable
+                        key={rule.id}
+                        accessibilityRole="button"
+                        accessibilityHint={
+                          rule.supported ? rule.scope : "打开终端按键，手动选择"
+                        }
+                        style={styles.ruleLink}
+                        onPress={() => requestRule(rule)}
+                        disabled={disabled}
+                      >
+                        <Text style={styles.linkText}>
+                          {rules.length > 1 && rule.id + " "}
+                          {rule.supported
+                            ? "允许并记住…"
+                            : "在终端选择其他选项"}
+                        </Text>
+                        {rules.length > 1 && (
+                          <Text style={[styles.caption, styles.equal]}>
+                            {rule.scope}
+                          </Text>
+                        )}
+                      </Pressable>
+                    ))
+                  )}
                 </View>
                 <Pressable
                   accessibilityRole="button"

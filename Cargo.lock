@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agentpocket-desktop"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "agentpocket-hub",
  "objc2-app-kit",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "agentpocket-hub"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "async-stream",
  "axum",

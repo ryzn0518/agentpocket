@@ -4,11 +4,13 @@
 
 # AgentPocket
 
-**在手机上接着用电脑里的 Claude Code 和 Codex。**
+**在手机和 Mac 上，接着用同一个 Claude Code 或 Codex 会话。**
 
 出门前让 Codex 跑测试，路上想起来还要测一下夜间模式。打开 AgentPocket，找到刚才的终端，补一句就行。另一台服务器上的 Claude Code 要你确认命令，也可以在这里处理。
 
 手机通过 NetBird 连到你自己的 **AgentPocket Hub**。配对一次，就能操作这台主机上 Herdr 已接入的本机和远程会话。也可以接入 Rex。
+
+回到 Mac，打开 Hub 的[会话工作台](docs/desktop.md#会话工作台)。按 `⌥↓` 跳到下一个等你处理的窗口，查看命令、同意一次或拒绝。要补一句话，按 `⌘↩` 发送。
 
 Claude Code 和 Codex 自己维护对话上下文，Herdr 管理终端。手机断网后，只要电脑上的原会话仍在，重新连接就能继续操作。AgentPocket 不会重建已结束的会话。
 
@@ -28,7 +30,7 @@ Claude Code 和 Codex 自己维护对话上下文，Herdr 管理终端。手机�
 
 ### 1. 在电脑上启动 Hub
 
-**Mac 桌面应用 AgentPocket Hub** 可以查看会话数量、诊断连接、启停后台服务和显示配对码。准备好 Xcode 命令行工具、稳定版 Rust、Node.js 24+ 和 pnpm 10.12.1 后，执行以下命令。
+**Mac 桌面应用 AgentPocket Hub** 集成了会话工作台、连接诊断、后台服务管理和手机配对。准备好 Xcode 命令行工具、稳定版 Rust、Node.js 24+ 和 pnpm 10.12.1 后，执行以下命令。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -44,6 +46,8 @@ Mac 上[一个 Hub 就能管理多个 NetBird 网络](docs/desktop.md#一台-mac
 
 <details>
 <summary>查看 Mac 运行界面</summary>
+
+![Mac 工作台用示例会话展示待处理列表、终端输出和一次性授权](docs/assets/desktop-workspace.png)
 
 ![桌面端用示例数据展示 Hub 状态、会话数、连接诊断和 NetBird 入口](docs/assets/desktop-overview.png)
 
@@ -90,7 +94,7 @@ bash install.sh
 
 ## 仓库结构
 
-手机通过 NetBird 访问主机上的 HTTP 服务，Hub 校验令牌后，将请求交给本机 Herdr Core 或 Rex。远程连接由 Herdr 管理。桌面端和命令行共用同一套 Rust 管理代码。
+手机通过 NetBird 访问主机上的 HTTP 服务，Mac 工作台通过本机 Unix socket 连接同一个 Rust Hub。Hub 校验凭据，将请求交给 Herdr Core 或 Rex。远程连接由 Herdr 管理。手机和桌面共用同一套会话校验和授权记录。
 
 | 目录                           | 内容                                         |
 | ------------------------------ | -------------------------------------------- |
@@ -102,7 +106,7 @@ bash install.sh
 
 ## 路线图
 
-- 优先改善弱网重连和打开会话的速度，确保授权内容显示完整，补齐 iOS 和 Android 真机验证。
+- 先在 Mac 和 iPhone 上验证弱网重连、会话首屏和两端交替授权，再完善桌面待办提醒、文件预览和代码变更查看。
 - 扩展多选和分步问答，验证 Rex 多窗口刷新、多行输入和事件通知，列出不同 Herdr Core 版本支持的文件操作。
 - 后续考虑通过 TestFlight 分发测试版、在手机上启动 Agent，以及查看 Rex 聊天记录。
 

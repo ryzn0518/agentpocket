@@ -91,6 +91,7 @@ fn same_process_rotates_credentials_and_retires_live_connections() {
         worker.join().unwrap().unwrap();
         assert!(matches!(old.read(&mut [0]), Ok(0)) || old.take_error().unwrap().is_some());
         assert!(!dir.join(".ap.sock").exists());
+        assert!(!dir.join(".ap.ui").exists());
         let unknown = Network {
             profile: Some("Other".into()),
             ..net
@@ -98,4 +99,49 @@ fn same_process_rotates_credentials_and_retires_live_connections() {
         assert!(resolve(&owner, Some(&unknown)).is_err());
         assert!(TcpStream::connect(addr).is_err());
     }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn disconnected_workspace_is_local_and_releases_its_socket_when_config_changes() {
+    use tokio::io::AsyncReadExt;
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = temp.path();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let key = dir.join("access-token");
+    fs::write(&key, uuid::Uuid::new_v4().simple().to_string()).unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    let cfg: Config = serde_json::from_value(json!({
+        "format":1,"profile":"studio","bind":"100.80.10.20","port":8787,
+        "bindMode":"auto","netbirdProfile":"Studio","desktopStatus":true,
+        "tokenFile":key,"runtime":dir.join("hub"),"socket":dir.join("demo.sock"),
+        "netbirdCli":dir.join("absent"),"version":agentpocket_hub::VERSION
+    }))
+    .unwrap();
+    let file = dir.join("config.json");
+    let socket = dir.join(".ap.ui");
+    let waiting = wait_with_workspace(&cfg, &file, Duration::from_millis(40));
+    let probe = async {
+        // join! polls the waiting future first. Change the fixture before
+        // its first network check so this test never runs a real CLI.
+        assert!(socket.exists());
+        assert!(!dir.join(".ap.sock").exists());
+        assert_eq!(
+            fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::write(&file, "changed").unwrap();
+        let mut conn = tokio::net::UnixStream::connect(&socket).await.unwrap();
+        let mut name = vec![0; conn.read_u8().await.unwrap() as usize];
+        conn.read_exact(&mut name).await.unwrap();
+        assert_eq!(name, b"studio");
+    };
+    let (done, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(biased; waiting,probe)
+    })
+    .await
+    .unwrap();
+    done.unwrap();
+    assert!(!socket.exists());
+    assert!(!dir.join(".ap.sock").exists());
 }

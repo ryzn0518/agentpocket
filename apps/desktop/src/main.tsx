@@ -2,8 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { Workspace } from "./sessions/Workspace.tsx";
+import { useEdits } from "./sessions/useWorkspace.ts";
 import {
   IconLayoutDashboard,
+  IconMessages,
   IconQrcode,
   IconActivityHeartbeat,
   IconFileText,
@@ -66,6 +69,7 @@ type Logs = [string, number][][];
 type Code = { rows: string[]; origin: string; profile: string };
 const tabs = [
   ["overview", "运行概览", IconLayoutDashboard],
+  ["sessions", "会话工作台", IconMessages],
   ["pair", "手机配对", IconQrcode],
   ["check", "连接诊断", IconActivityHeartbeat],
   ["logs", "运行日志", IconFileText],
@@ -322,6 +326,8 @@ function Summary({ stats }: { stats: NonNullable<Status["stats"]> }) {
   );
 }
 function App() {
+  const edits = useEdits();
+  const [concealed, conceal] = useState(false);
   const [profiles, setProfiles] = useState<string[] | null>(null),
     [profile, select] = useState(""),
     [s, set] = useState<Status | null>(null),
@@ -435,14 +441,20 @@ function App() {
   useEffect(() => {
     void discover();
     void call<string>("initialTab").then((page) => {
-      if (page === "pair") setTab("pair");
+      if (page === "pair" || page === "sessions") setTab(page);
     });
     const subscriptions = [
       listen<Tab>("navigate", (e) => navigate(e.payload)),
-      listen("conceal", hide),
+      listen("conceal", () => {
+        hide();
+        conceal(true);
+      }),
     ];
+    const reveal = () => conceal(false);
+    window.addEventListener("focus", reveal);
     window.addEventListener("blur", hide);
     return () => {
+      window.removeEventListener("focus", reveal);
       window.removeEventListener("blur", hide);
       subscriptions.forEach((p) => p.then((f) => f()));
     };
@@ -474,23 +486,29 @@ function App() {
     if (!profile) return;
     if (!s || s.profile !== profile) void refresh();
     const check = () => {
-      if (document.visibilityState === "visible" && !modal.current?.open)
+      if (
+        !concealed &&
+        document.visibilityState === "visible" &&
+        !modal.current?.open
+      )
         void refresh();
     };
     const id = setInterval(
       check,
-      tab === "pair" || s?.waiting || (s?.networks?.length ?? 0) > 1
-        ? 5000
-        : tab === "logs"
-          ? 6500
-          : 20000,
+      tab === "sessions"
+        ? 15000
+        : tab === "pair" || s?.waiting || (s?.networks?.length ?? 0) > 1
+          ? 5000
+          : tab === "logs"
+            ? 6500
+            : 20000,
     );
     window.addEventListener("focus", check);
     return () => {
       clearInterval(id);
       window.removeEventListener("focus", check);
     };
-  }, [profile, tab, code, s?.waiting, s?.networks?.length]);
+  }, [profile, tab, code, s?.waiting, s?.networks?.length, concealed]);
   function choose(p: string) {
     hide();
     set(null);
@@ -520,6 +538,31 @@ function App() {
         ? "需要检查"
         : "已停止"
       : "运行正常";
+  if (tab === "sessions") {
+    return (
+      <Workspace
+        key={profile}
+        profile={profile}
+        home={() => navigate("overview")}
+        edits={edits}
+        waiting={!!s?.waiting}
+        available={
+          !!(!concealed && s?.managed && s.running && !s.bundledUpdate)
+        }
+        reason={
+          profiles?.length === 0
+            ? message || "请先配置 Hub"
+            : !s || concealed
+              ? message || "正在读取 Hub 状态"
+              : s.bundledUpdate
+                ? "请先更新 Hub 服务"
+                : !s.managed
+                  ? "请使用本机托管的 Hub"
+                  : "请先启动 Hub"
+        }
+      />
+    );
+  }
   return (
     <>
       <aside>
@@ -770,6 +813,11 @@ function App() {
             <div className="heading">
               <h3>会话概况</h3>
               <small>{s.stats && "共 " + s.stats.total + " 个"}</small>
+              <div className="space" />
+              <button className="link" onClick={() => navigate("sessions")}>
+                打开工作台
+                <IconArrowRight />
+              </button>
             </div>
             {s.stats ? (
               <Summary stats={s.stats} />

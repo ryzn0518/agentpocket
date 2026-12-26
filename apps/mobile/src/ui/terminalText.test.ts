@@ -308,6 +308,31 @@ it("only bubbles clear individual conversation turns", () => {
     expect(messageText(parseAnsi(line))).toBeNull();
 });
 
+it("keeps the wrapped clause of a Claude turn inside the same bubble without changing raw or approval rows", () => {
+  const text = "❯ Run this command in the project,\n  nothing else.";
+  const blocks = terminalBlocks(text, 32, false, false, true);
+  expect(blocks).toHaveLength(1);
+  const first = blocks[0]!;
+  expect(first).toMatchObject({ kind: "text", band: "prompt" });
+  if (first.kind === "text")
+    expect(messageText(first.segments)).toBe(
+      "Run this command in the project, nothing else.",
+    );
+  expect(terminalBlocks(text, null, false, false, true)).toHaveLength(2);
+  expect(terminalBlocks(text, 32, false, true, true)).toHaveLength(2);
+  expect(
+    terminalBlocks("❯ 1. Yes,\n  and remember", 32, false, false, true),
+  ).toHaveLength(2);
+  expect(
+    terminalBlocks("❯ Look,\n  ⎿ output", 32, false, false, true),
+  ).toHaveLength(2);
+  const painted = "\x1b[48;2;55;55;55m❯ 继续检查\x1b[0m";
+  expect(terminalBlocks(painted, 32, false, false, true)[0]).toMatchObject({
+    band: "prompt",
+  });
+  expect(terminalBlocks(painted, null)[0]).not.toHaveProperty("band", "prompt");
+});
+
 it("keeps every row of a permission request even when it contains a long diff", () => {
   const text = [
     "Would you like to make the following edits?",

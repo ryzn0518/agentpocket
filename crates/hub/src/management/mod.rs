@@ -19,6 +19,16 @@ use install::prepare;
 pub use install::{install, InstallMode};
 use service::*;
 pub use service::{control, uninstall};
+#[cfg(target_os = "macos")]
+pub fn workspace(home: &Path, p: &str, request: Value) -> Result<Value> {
+    let c = config(home, p)?;
+    if !c.desktop_status || !managed_unit(&unit(home, p), &c) {
+        return Err("请先在运行概览里更新本机 Hub");
+    }
+    let info = service(p).filter(|s| running(s)).ok_or("Hub 尚未启动")?;
+    let pid = service_pid(&info).ok_or("未找到 Hub 进程")?;
+    crate::server::workspace::exchange(&c, pid, request)
+}
 pub fn root(home: &Path) -> PathBuf {
     if cfg!(target_os = "linux") {
         return xdg("XDG_CONFIG_HOME", home.join(".config")).join("ccdriver-host");

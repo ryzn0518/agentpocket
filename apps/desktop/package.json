@@ -1,10 +1,12 @@
 {
   "name": "@agentpocket/desktop",
-  "version": "0.1.7",
+  "version": "0.1.8",
+  "type": "module",
   "private": true,
   "scripts": {
     "build": "bash ../../scripts/build-native.sh desktop",
     "test": "cargo test --locked -p agentpocket-desktop",
+    "test:ui": "node --experimental-strip-types --test tests/*.test.mjs",
     "ui": "tsc --noEmit && node build.mjs",
     "typecheck": "tsc --noEmit"
   },

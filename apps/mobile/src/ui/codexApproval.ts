@@ -12,6 +12,9 @@ export interface CodexReview {
   environment: string;
   reason: string;
   code: string;
+  // A framed terminal may include its explanation above the command.
+  // Keep the complete body in code and use this only for the short preview.
+  snippet?: string;
   clipped: boolean;
   input: TerminalInput | null;
   tools?: { count: number; text: string };
@@ -59,7 +62,7 @@ export function reviewSummary(review: CodexReview) {
   return {
     title,
     location,
-    snippet: code,
+    snippet: review.snippet ?? code,
     caution: clipped ? "Codex 已折叠部分命令" : "",
   };
 }

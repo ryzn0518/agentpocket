@@ -45,7 +45,12 @@ fn main() -> Result<()> {
             Err(error) if !managed => return Err(error),
             // Stay unloaded at the HTTP layer on unknown or disconnected
             // networks. Never fall back to a wildcard or the previous token.
-            Err(_) => std::thread::sleep(CHECK_NETWORK),
+            Err(_) => {
+                #[cfg(target_os = "macos")]
+                wait_for_network(&owner, &config_file)?;
+                #[cfg(not(target_os = "macos"))]
+                std::thread::sleep(CHECK_NETWORK);
+            }
         }
         // A network can be enrolled from the desktop while we are waiting.
         // Only reload a canonical managed config. Explicit foreground paths
@@ -69,6 +74,62 @@ fn main() -> Result<()> {
     }
 }
 
+// The desktop is local. Losing the VPN must not open a fallback TCP port,
+// nor should it prevent the owner from using local terminal sessions.
+#[cfg(target_os = "macos")]
+#[tokio::main(flavor = "current_thread")]
+async fn wait_for_network(owner: &Config, file: &std::path::Path) -> Result<()> {
+    wait_with_workspace(owner, file, CHECK_NETWORK).await
+}
+
+#[cfg(target_os = "macos")]
+async fn wait_with_workspace(
+    owner: &Config,
+    file: &std::path::Path,
+    interval: Duration,
+) -> Result<()> {
+    let snapshot = std::fs::read(file).ok();
+    let wake = async {
+        loop {
+            tokio::time::sleep(interval).await;
+            if std::fs::read(file).ok() != snapshot {
+                break;
+            }
+            let c = owner.clone();
+            let resolved = tokio::task::spawn_blocking(move || {
+                let n = network(c.netbird_cli.as_deref());
+                resolve(&c, n.as_ref()).is_ok()
+            })
+            .await
+            .unwrap_or(false);
+            if resolved {
+                break;
+            }
+        }
+    };
+    // A damaged primary credential must not prevent switching to a working
+    // secondary network. Never start a local endpoint without a valid token.
+    let Ok((_, monitor)) = server::endpoints(owner) else {
+        wake.await;
+        return Ok(());
+    };
+    tokio::select! {
+        _=wake=>Ok(()),
+        _=local_workspace(&monitor)=>Ok(())
+    }
+}
+
+async fn local_workspace(monitor: &server::monitor::Monitor) {
+    #[cfg(target_os = "macos")]
+    if monitor.workspace().await.is_err() {
+        eprintln!("本机工作台接口不可用");
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = monitor;
+    // Failure of the optional local UI must never take down the phone API.
+    std::future::pending().await
+}
+
 // Each network has its own runtime and gateway ID. Dropping just the TCP
 // listener would leave old keep-alive requests and screen streams alive.
 #[tokio::main]
@@ -82,9 +143,12 @@ async fn serve(
         .set_nonblocking(true)
         .map_err(|_| "无法配置监听端口")?;
     let listener = tokio::net::TcpListener::from_std(listener).map_err(|_| "无法使用监听端口")?;
-    let status = monitor.bind(listener.local_addr().map_err(|_| "无法读取监听地址")?)?;
+    let status = monitor
+        .clone()
+        .bind(listener.local_addr().map_err(|_| "无法读取监听地址")?)?;
     println!("AgentPocket Hub {} 已启动", env!("CARGO_PKG_VERSION"));
     tokio::select! {
+      _=local_workspace(&monitor)=>Ok(()),
       r=status.run()=>r,
       _=changed=>Ok(()),
       r=axum::serve(listener,app).into_future()=>r.map_err(|_|"Hub 已退出")

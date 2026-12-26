@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { plainScreen } from "../herdr/screen.ts";
 import { quickApproval } from "./approval.ts";
+import { reviewSummary } from "./codexApproval.ts";
 import { terminalBlocks } from "./terminalText.ts";
 
 function fixture(name: string) {
@@ -49,6 +50,22 @@ it.each([
     expect(quick.deny.id).toBe("cancel");
     expect(quick.rules.map((r) => r.id)).toEqual(ids);
     expect(quick.rules.every((r) => !r.supported)).toBe(true);
+    const review = quick.review!;
+    expect(review.title).toBe("执行命令");
+    expect(review.before).not.toContain("Do you want to proceed?");
+    const sample =
+      name === "permission-bash" ? "mkfifo fixture-fifo" : "touch probe.txt";
+    expect(review.code).toContain(sample);
+    expect(reviewSummary(review).snippet).toMatch(new RegExp("^" + sample));
+    expect(review.code).not.toContain("Esc to cancel");
+    expect(review.tools?.text).toContain(sample);
+    expect(review.before).not.toContain("Running 1 shell command");
+    expect(review.before).not.toContain("● Bash(" + sample + ")");
+    if (name !== "permission-bash") {
+      expect(review.code).toContain("Create empty probe.txt");
+      expect(review.code).toContain("Tip: auto mode");
+      expect(review.before).toContain("folder has one item");
+    }
     const withHistory = "older output\n".repeat(120) + text;
     const blocks = terminalBlocks(
       withHistory,
@@ -70,6 +87,28 @@ it.each([
     expect(command).not.toContain("older output");
   },
 );
+
+it("does not collapse Claude prompts without complete command boundaries", () => {
+  const { text, dialog } = fixture("v21314-core-permission--w60");
+  expect(quickApproval("claude", { ...dialog, id: "" }, text)).toBeNull();
+  const broken = (s: string) => s.replace(/╌{5,}/u, "");
+  expect(
+    quickApproval(
+      "claude",
+      { ...dialog, subject: broken(dialog.subject) },
+      broken(text),
+    )?.review,
+  ).toBeFalsy();
+  const other = (s: string) =>
+    s.replace("● Bash(touch probe.txt)", "● Bash(pwd)");
+  const changed = quickApproval(
+    "claude",
+    { ...dialog, subject: other(dialog.subject) },
+    other(text),
+  );
+  expect(changed?.review?.before).toContain("● Bash(pwd)");
+  expect(changed?.review?.tools).toBeUndefined();
+});
 
 it("only fits plain horizontal decorations in wrapped approvals, never a command, diff or raw screen", () => {
   const text = [
