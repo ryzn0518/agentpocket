@@ -78,6 +78,7 @@ export const TerminalOutput = memo(function TerminalOutput({
   conversation = false,
   permissionID,
   promptRows,
+  compactReview,
   review,
   history,
   onFont,
@@ -93,6 +94,7 @@ export const TerminalOutput = memo(function TerminalOutput({
   conversation?: boolean;
   permissionID?: string;
   promptRows?: number;
+  compactReview?: boolean;
   review?: ReactNode;
   onFont?(size: number): void;
   onImage?(path: string, image?: SessionImage): void;
@@ -160,7 +162,7 @@ export const TerminalOutput = memo(function TerminalOutput({
   const unit = fontSize * fontScale * 0.61;
   const columns = wrap ? Math.max(12, Math.floor((width - 20) / unit)) : null;
   const permission = !!permissionID;
-  const hasReview = !!review;
+  const hasReview = !!review || !!compactReview;
   const blocks = useMemo(
     () =>
       terminalBlocks(

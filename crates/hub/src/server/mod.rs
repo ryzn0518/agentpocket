@@ -241,6 +241,26 @@ impl Service {
             Err(DOWN)
         }
     }
+    // Use the same verification path for display and submission. A failed
+    // lookback leaves the original screen available for manual use.
+    async fn live_screen(&self, t: &Target, raw: &V) -> R<String> {
+        let live = self.capture(t, 0).await?;
+        if !dialogs::needs_input_title(raw, &live) {
+            return Ok(live);
+        }
+        let Ok(Ok(extended)) = timeout(Duration::from_millis(800), self.capture(t, 128)).await
+        else {
+            return Ok(live);
+        };
+        let Some(full) = dialogs::with_input_title(&live, &extended) else {
+            return Ok(live);
+        };
+        if dialogs::parse(t, raw, &full).is_none() {
+            return Ok(live);
+        }
+        let checked = self.capture(t, 0).await?;
+        Ok(if checked == live { full } else { checked })
+    }
     async fn screen(&self, t: &Target, lines: u32) -> R<V> {
         if lines > 1000 {
             return Err(BAD);
@@ -249,7 +269,11 @@ impl Service {
             return Ok(json!({"text":self.rex_read(t,lines).await?}));
         }
         let before = self.current(t).await?;
-        let text = self.capture(t, lines).await?;
+        let text = if lines == 0 {
+            self.live_screen(t, &before).await?
+        } else {
+            self.capture(t, lines).await?
+        };
         let after = self.current(t).await?;
         let mut out = json!({});
         if lines == 0
@@ -468,7 +492,7 @@ impl Service {
         }
         let mut raw = self.current(&t).await?;
         if op == "answer" {
-            let screen = self.capture(&t, 0).await?;
+            let screen = self.live_screen(&t, &raw).await?;
             let latest = self.current(&t).await?;
             if latest["turn"] != raw["turn"] || latest["status_ms"] != raw["status_ms"] {
                 return Err(STALE);

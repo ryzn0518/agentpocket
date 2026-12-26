@@ -30,6 +30,40 @@ export function inputReview(input: TerminalInput): CodexReview {
   };
 }
 
+// Only a reading aid. Keep the original rows for inspection and never use
+// the snippet, the environment or the line count to select an answer.
+export function reviewSummary(review: CodexReview) {
+  const { input, title, environment, code, clipped } = review;
+  const scope = environment.replace(/^Environment:\s*/, "");
+  const location = scope === "local" ? "" : scope;
+  if (input) {
+    const { lines, enter, standardWarning } = input;
+    const parts = lines.map((line) => line.trim()).filter(Boolean);
+    if (parts[0] === "{" && parts.length > 1) parts.shift();
+    return {
+      title: "向终端发送 " + lines.length + " 行",
+      location,
+      snippet: parts.length
+        ? parts.slice(0, 2).join(" ↵ ") + (parts.length > 2 ? " …" : "")
+        : enter
+          ? "回车"
+          : "空白输入",
+      caution: [
+        standardWarning ? "沙箱外" : input.warning,
+        (enter || lines.length > 1) && "可能直接执行",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    };
+  }
+  return {
+    title,
+    location,
+    snippet: code,
+    caution: clipped ? "Codex 已折叠部分命令" : "",
+  };
+}
+
 function actionReview(subject: string, edit: boolean): CodexReview | null {
   const marker = (
     edit ? /^[ \t]*Destination:[ \t]+(?=\S)/m : /^[ \t]*\$[ \t]+(?=\S)/m
@@ -100,6 +134,7 @@ export function codexApproval(
     !agent ||
     agentForApp(agent) !== "codex" ||
     dialog?.family !== "permission" ||
+    !dialog.id ||
     dialog.options.length !== 2
   )
     return null;
@@ -198,4 +233,16 @@ export function legacyInputPreview(
   if (start < 0) return null;
   const preview = terminalInput(inputQuestion, body.slice(start).trimEnd());
   return preview?.standardWarning ? preview : null;
+}
+
+// Show earlier conversation on an older Hub without repeating the request.
+// A scrollback boundary is for display only, never for recovering actions.
+export function beforeInputPreview(context: string, output: string) {
+  const text = context + output;
+  const rows = text.split("\n");
+  const header = rows.findLastIndex(
+    (row) => plainScreen(row).trim() === inputQuestion,
+  );
+  if (header >= 0) return rows.slice(0, header).join("\n");
+  return context;
 }

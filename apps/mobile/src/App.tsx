@@ -621,7 +621,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
   };
   const [dialogView, setDialogView] = useState<{
     id: string;
-    mode: "original" | "keys";
+    mode: "original" | "keys" | "details";
   } | null>(null);
   const [answered, setAnswered] = useState<{
     id: string;
@@ -634,6 +634,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
   const promptView =
     touchDialog && dialogView?.id === touchDialog.id ? dialogView.mode : null;
   const showDialogKeyboard = promptView === "keys";
+  const lastApprovalTap = useRef(-Infinity);
   const toggleView = () => {
     setDialogView(null);
     setWrapOutput(!wrapOutput);
@@ -650,6 +651,13 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
       current.snapshot?.gateway_id !== state.snapshot?.gateway_id
     )
       return;
+    // A fast Hub may replace the whole prompt between two taps in the
+    // same place. Do not let the second tap authorize the next request.
+    if (dialog.family === "permission" && confirmedRule === undefined) {
+      const now = performance.now();
+      if (now - lastApprovalTap.current < 400) return;
+      lastApprovalTap.current = now;
+    }
     Keyboard.dismiss();
     setOperationError(null);
     const signal = new AbortController().signal;
@@ -693,32 +701,30 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     !isHistory &&
     !focused &&
     wrapOutput &&
-    !promptView &&
+    (!promptView || promptView === "details") &&
     !menuOpen;
   const review = readingPrompt ? approval?.review : null;
-  const legacyInput = useMemo(() => {
-    if (
-      !readingPrompt ||
-      touchDialog ||
-      selected?.agent_status !== "blocked" ||
-      manualInput
-    )
+  const compactReview = !!review && promptView !== "details";
+  const inputPreview = useMemo(() => {
+    if (!readingPrompt || touchDialog || selected?.agent_status !== "blocked")
       return null;
     return legacyInputPreview(selected.agent, state.output);
   }, [
     selected?.agent_status,
     selected?.agent,
     readingPrompt,
-    manualInput,
     touchDialog,
     state.output,
   ]);
+  const legacyInput = manualInput ? null : inputPreview;
+  const inputKeys = !!inputPreview && manualInput;
   // Replace only the verified prompt. Keep the preceding exchange, history,
   // raw view and copy operation on the original terminal data.
   const screen = review ? review.before : state.preview || state.output;
   const waitingForScreen =
     !isHistory &&
     !screen &&
+    !review &&
     !state.context &&
     !state.inputReady &&
     !state.busy &&
@@ -768,6 +774,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
       current.profileId !== profileId ||
       current.snapshot?.gateway_id !== state.snapshot?.gateway_id ||
       current.dialog !== state.dialog ||
+      (inputKeys && current.output !== state.output) ||
       current.menu !== state.menu
     )
       return false;
@@ -1012,6 +1019,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 key={preferenceKey}
                 input={legacyInput}
                 original={state.output}
+                context={state.context}
                 fontSize={fontSize}
                 onManual={() => setManualInput(true)}
               />
@@ -1042,9 +1050,14 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 }
                 wrap={wrapOutput}
                 permissionID={permissionID}
-                promptRows={manualPrompt ? undefined : approval?.promptRows}
+                promptRows={
+                  manualPrompt || compactReview
+                    ? undefined
+                    : approval?.promptRows
+                }
+                compactReview={compactReview}
                 review={
-                  review && touchDialog ? (
+                  review && touchDialog && !compactReview ? (
                     <ApprovalReview
                       key={touchDialog.id}
                       review={review}
@@ -1130,6 +1143,12 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                   <AnswerDock
                     key={touchDialog.id}
                     reviewing={!!review}
+                    details={promptView === "details"}
+                    onDetails={(expand) =>
+                      setDialogView(
+                        expand ? { id: touchDialog.id, mode: "details" } : null,
+                      )
+                    }
                     dialog={touchDialog}
                     approval={approval}
                     disabled={!controlsReady || answered?.id === touchDialog.id}
@@ -1162,6 +1181,15 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
               state.pending ||
               state.error) ? (
               <View style={styles.composer}>
+                {inputKeys && (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={styles.focusNotice}
+                    onPress={() => setManualInput(false)}
+                  >
+                    <Text style={styles.attentionLabel}>返回预览</Text>
+                  </Pressable>
+                )}
                 {state.pending && !state.busy ? (
                   <View style={styles.pending}>
                     <Text style={styles.secondary}>
@@ -1220,11 +1248,14 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                     optionCount={
                       showDialogKeyboard && approval
                         ? approval.rules.length + 2
-                        : undefined
+                        : inputKeys
+                          ? 2
+                          : undefined
                     }
                     manualDialog={
                       !isHistory &&
                       (showDialogKeyboard ||
+                        inputKeys ||
                         (menuOpen && (!touchMenu || manualMenu)))
                     }
                     menuOpen={menuOpen}

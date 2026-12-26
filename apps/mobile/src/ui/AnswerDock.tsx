@@ -11,10 +11,13 @@ import {
 } from "react-native";
 import type { HerdrDialog } from "../herdr/contracts.ts";
 import { themedStyles } from "./AppTheme.tsx";
+import { ApprovalSummary } from "./ApprovalReview.tsx";
 import { InteractionOption, InteractionPanel } from "./InteractionPanel.tsx";
 
 export function AnswerDock({
   reviewing,
+  details,
+  onDetails,
   dialog,
   approval,
   disabled,
@@ -27,6 +30,8 @@ export function AnswerDock({
   onReview,
 }: {
   reviewing: boolean;
+  details: boolean;
+  onDetails(expand: boolean): void;
   dialog: HerdrDialog;
   approval: QuickApproval | null;
   disabled: boolean;
@@ -146,6 +151,12 @@ export function AnswerDock({
       );
     return (
       <View style={styles.quick}>
+        {reviewing && approval.review && !details && (
+          <ApprovalSummary
+            review={approval.review}
+            onExpand={() => onDetails(true)}
+          />
+        )}
         {!reviewing && (
           <View style={styles.line}>
             <Text accessibilityRole="header" style={styles.title}>
@@ -184,33 +195,49 @@ export function AnswerDock({
           </Text>
         ) : (
           <View style={disabled && styles.inactive}>
-            {reviewing &&
-              rules.map((rule) => (
+            {reviewing && details && (
+              <View style={styles.line}>
+                <View style={styles.equal}>
+                  {rules.map((rule) => (
+                    <Pressable
+                      key={rule.id}
+                      accessibilityRole="button"
+                      accessibilityHint={
+                        rule.supported ? rule.scope : "打开终端按键，手动选择"
+                      }
+                      style={styles.ruleLink}
+                      onPress={() => requestRule(rule)}
+                      disabled={disabled}
+                    >
+                      <Text style={styles.linkText}>
+                        {rules.length > 1 && rule.id + " "}
+                        {rule.supported ? "允许并记住…" : "在终端选择其他选项"}
+                      </Text>
+                      {rules.length > 1 && (
+                        <Text style={[styles.caption, styles.equal]}>
+                          {rule.scope}
+                        </Text>
+                      )}
+                    </Pressable>
+                  ))}
+                </View>
                 <Pressable
-                  key={rule.id}
                   accessibilityRole="button"
-                  accessibilityHint={
-                    rule.supported ? rule.scope : "打开终端按键，手动选择"
-                  }
-                  style={styles.ruleLink}
-                  onPress={() => requestRule(rule)}
-                  disabled={disabled}
+                  accessibilityLabel="稍后处理，收起授权"
+                  style={styles.later}
+                  onPress={() => {
+                    onDetails(false);
+                    setDeferred(true);
+                  }}
                 >
-                  <Text style={styles.linkText}>
-                    {rules.length > 1 && rule.id + " "}
-                    {rule.supported ? "允许并记住…" : "在终端选择其他选项"}
-                  </Text>
-                  {rules.length > 1 && (
-                    <Text style={[styles.caption, styles.equal]}>
-                      {rule.scope}
-                    </Text>
-                  )}
+                  <Text style={styles.laterText}>稍后</Text>
                 </Pressable>
-              ))}
+              </View>
+            )}
             <View style={stacked ? styles.stack : styles.line}>
               {choice(
                 reviewing ? "" : "1",
-                "允许一次",
+                reviewing ? "继续一次" : "允许一次",
                 () => onChoose(allow.id),
                 "once",
               )}
@@ -231,11 +258,13 @@ export function AnswerDock({
               {reviewing && (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="稍后处理，收起授权"
+                  accessibilityState={{ expanded: details }}
                   style={styles.later}
-                  onPress={() => setDeferred(true)}
+                  onPress={() => onDetails(!details)}
                 >
-                  <Text style={styles.laterText}>稍后</Text>
+                  <Text style={styles.linkText}>
+                    {details ? "收起" : "详情"}
+                  </Text>
                 </Pressable>
               )}
             </View>

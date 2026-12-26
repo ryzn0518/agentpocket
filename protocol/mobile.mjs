@@ -35,6 +35,8 @@ const term = {
   status_ms: 7,
 };
 let screen = text;
+let history;
+let afterLookback = () => {};
 const writes = [];
 let onKeys = () => {};
 const backend = createServer((conn) => {
@@ -49,12 +51,13 @@ const backend = createServer((conn) => {
         machines: [{ name: "lab", state: "connected" }],
       },
       "terminal.get": term,
-      "terminal.read": { text: screen },
+      "terminal.read": { text: params?.lines ? (history ?? screen) : screen },
       "rpc.discover": { methods: [{ name: "events.subscribe" }] },
       "events.subscribe": { seq: 3, terminals: [term] },
       "terminal.keys": { turn: 5 },
     };
     assert(Object.hasOwn(results, method), method);
+    if (method === "terminal.read" && params.lines === 128) afterLookback();
     if (method === "terminal.keys") {
       assert.equal(params.terminal, term.address);
       writes.push(params.keys);
@@ -260,6 +263,51 @@ try {
     );
     assert.deepEqual(writes.slice(count), [[key]]);
   }
+
+  // Only the real title may be recovered. Neither a historical widget nor
+  // one that changed while reading it can authorize input on the live pane.
+  term.turn++;
+  const tail = text.slice(text.indexOf("  Reason:"));
+  screen = tail;
+  const prior = writes.length;
+  assert.equal((await client.output(agent, signal)).dialog, undefined);
+  history = "older output\n" + text;
+  const recovered = await client.output(agent, signal);
+  assert.equal(recovered.text, text);
+  const input = quickApproval(agent.agent, recovered.dialog, recovered.text);
+  assert.equal(input?.review?.input?.lines.length, 10);
+  assert.equal(input.rules.length, 0);
+  const one = {
+    ...request,
+    dialog_id: recovered.dialog.id,
+    request_id: "recovered",
+    option_id: input.allow.id,
+  };
+  assert.equal((await client.output(agent, signal, 200)).dialog, undefined);
+  afterLookback = () => {
+    screen = "finished";
+  };
+  await assert.rejects(
+    client.answer({ ...one, request_id: "changed-tail" }, signal),
+    { notSubmitted: true },
+  );
+  afterLookback = () => {};
+  screen = tail;
+  history = text.replace("git status", "git diff");
+  assert.equal((await client.output(agent, signal)).dialog, undefined);
+  await assert.rejects(
+    client.answer({ ...one, request_id: "wrong-history" }, signal),
+    { notSubmitted: true },
+  );
+  assert.equal(writes.length, prior);
+  history = text;
+  await client.answer(one, signal);
+  await assert.rejects(
+    client.answer({ ...one, request_id: "double-tap" }, signal),
+    { notSubmitted: true },
+  );
+  assert.deepEqual(writes.slice(prior), [["y"]]);
+  history = undefined;
 
   // Navigate from a Codex pane to a fresh Claude process at the same
   // address. Only the verified one-shot actions are sent to the fake host.

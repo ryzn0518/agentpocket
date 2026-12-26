@@ -49,6 +49,9 @@ const SHORTCUT = /\s*\(([^()]*)\)\s*$/;
 // (codex--v0156-approval-exec-2opt.txt), so the reach is sized for a multi-line command, not for
 // the one-line case.
 const HEADER_REACH = 40;
+// AgentPocket: quoted input can fill a tall pane. Keep the shorter reach
+// for other cards and require the same complete input header and choices.
+const INPUT_HEADER_REACH = 128;
 
 /**
  * The two approval kinds, told apart by their header, and the keys each one's buttons send.
@@ -170,9 +173,11 @@ export function detectApprovalRegion(lines: StyledLine[]): ApprovalRegion | null
     // header itself must be on screen within the reach.
     let headerRow = -1;
     let kind: (typeof HEADERS)[number] | undefined;
-    for (let k = i; k >= 0 && i - k < HEADER_REACH; k--) {
+    for (let k = i; k >= 0 && i - k < INPUT_HEADER_REACH; k--) {
         kind = HEADERS.find((h) => h.header.test(texts[k]!));
         if (kind !== undefined) {
+            if (i - k >= HEADER_REACH && kind.kind !== "input")
+                return null;
             headerRow = k;
             break;
         }

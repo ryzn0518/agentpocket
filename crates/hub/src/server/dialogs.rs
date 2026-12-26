@@ -38,6 +38,66 @@ const PATCH: &str = "Would you like to make the following edits?";
 const INPUT: &str = "Would you like to send input to the existing terminal?";
 const YES: &str = "Yes, proceed";
 const NO: &str = "No, and tell Codex what to do differently";
+const INPUT_WARNING: &str = "Reason: Send input to an existing terminal. This terminal was launched outside the sandbox, bypassing any managed network proxy. The cwd is its launch directory; the terminal's current directory and state may have changed.";
+const FOOTER: &str = "Press enter to confirm or esc to cancel";
+
+// A tall input can push just the title off screen. The live viewport must
+// include the complete warning, input and choices, even before lookback.
+pub(super) fn needs_input_title(raw: &V, live: &str) -> bool {
+    if raw["status"]["state"] != "blocked" || raw["status"]["app"] != "codex" {
+        return false;
+    }
+    let clean = plain(live);
+    let body = clean.trim();
+    if !body.ends_with(FOOTER) || body.contains(INPUT) {
+        return false;
+    }
+    let Some((prefix, input)) = body.split_once("Input: \"") else {
+        return false;
+    };
+    let warning = prefix
+        .strip_prefix("Environment: local\n")
+        .unwrap_or(prefix);
+    warning
+        .split_whitespace()
+        .eq(INPUT_WARNING.split_whitespace())
+        && input
+            .lines()
+            .any(|row| row.trim().trim_start_matches('›').trim() == "1. Yes, proceed (y)")
+}
+
+// Only the immediately adjacent title and optional environment can come
+// from scrollback. Preserve the live bytes for the dialog ID and raw view.
+pub(super) fn with_input_title(live: &str, extended: &str) -> Option<String> {
+    let screen = plain(live);
+    let full = plain(extended);
+    let prefix = full
+        .trim_end()
+        .strip_suffix(screen.trim_end())?
+        .strip_suffix('\n')?;
+    let mut extra = prefix.lines().rev().take(5).filter(|row| !row.is_empty());
+    let mut first = extra.next()?;
+    if first.trim() == "Environment: local" && screen.trim_start().starts_with("Reason: ") {
+        first = extra.next()?;
+    }
+    if first.trim() != INPUT {
+        return None;
+    }
+    // Retain the original ANSI and spacing so the phone can join the
+    // surrounding conversation at the same exact row boundary.
+    let start = prefix[..prefix.rfind(first)?]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count();
+    let count = prefix.split('\n').count() - start;
+    let mut joined: String = extended
+        .split_inclusive('\n')
+        .skip(start)
+        .take(count)
+        .collect();
+    joined.push_str(live);
+    Some(joined)
+}
 
 // A line wrapped by the terminal starts directly under the option's label.
 // Require one cursor and contiguous digits. Never interpret indented extra
@@ -96,7 +156,7 @@ pub(super) fn parse(t: &Target, raw: &V, text: &str) -> Option<Dialog> {
     let footer = lines.pop()?.trim();
     let mut rule = None;
     let (question, subject, labels, keys) = match app {
-        "codex" if footer == "Press enter to confirm or esc to cancel" => {
+        "codex" if footer == FOOTER => {
             let first = lines
                 .iter()
                 .rposition(|s| matches!(s.trim(), EXEC | PATCH | INPUT))?;
@@ -209,6 +269,58 @@ pub(super) fn parse(t: &Target, raw: &V, text: &str) -> Option<Dialog> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TERMINAL_INPUT: &str =
+        include_str!("../../../../protocol/fixtures/codex--terminal-input.txt");
+
+    #[test]
+    fn recover_only_an_adjacent_title_for_the_complete_live_input() {
+        let state = json!({"status":{"state":"blocked","app":"codex"}});
+        let history = format!("previous output\n{TERMINAL_INPUT}");
+        assert!(!needs_input_title(&state, TERMINAL_INPUT));
+        for top in ["  Environment:", "  Reason:"] {
+            let live = &TERMINAL_INPUT[TERMINAL_INPUT.find(top).unwrap()..];
+            assert!(needs_input_title(&state, live));
+            assert!(permission("codex", live).is_none());
+            let full = with_input_title(live, &history).unwrap();
+            assert_eq!(full, TERMINAL_INPUT);
+            let styled = TERMINAL_INPUT.replace(INPUT, &format!("\x1b[1m{INPUT}\x1b[0m "));
+            let extended = format!("previous output\n\n{styled}");
+            assert_eq!(with_input_title(live, &extended).unwrap(), styled);
+            let dialog = permission("codex", &full).unwrap();
+            assert_eq!(dialog.choose(&json!({"option_id":"0"})).unwrap(), ["y"]);
+            assert_eq!(dialog.choose(&json!({"option_id":"1"})).unwrap(), ["esc"]);
+            assert!(dialog.wire.get("rules").is_none());
+            for changed in [
+                history.replace("git status", "git diff"),
+                history.replace(INPUT, EXEC),
+                history.replace(INPUT, &format!("{INPUT}\nextra text")),
+                history.replace(INPUT, &format!("{INPUT}\n\n\n\n\n\n")),
+                history.replace(INPUT, &format!("{INPUT}\nEnvironment: other")),
+                format!("{history}\nfinished"),
+                live.to_owned(),
+            ] {
+                assert!(with_input_title(live, &changed).is_none());
+            }
+        }
+        let live = &TERMINAL_INPUT[TERMINAL_INPUT.find("  Reason:").unwrap()..];
+        for bad in [
+            live.replace("sandbox", "unknown"),
+            live.replace("Input:", "Value:"),
+            live.replace("Reason:", ""),
+            live.replace("(y)", "(p)"),
+            format!("stray output\n{live}"),
+            format!("{live}\nfinished"),
+        ] {
+            assert!(!needs_input_title(&state, &bad));
+        }
+        for raw in [
+            json!({"status":{"state":"working","app":"codex"}}),
+            json!({"status":{"state":"blocked","app":"claude"}}),
+        ] {
+            assert!(!needs_input_title(&raw, live));
+        }
+    }
 
     const CLAUDE: &str =
         include_str!("../../../../protocol/fixtures/claude--v21314-core-permission--w60.txt");

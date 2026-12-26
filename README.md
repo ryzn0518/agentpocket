@@ -76,7 +76,7 @@ You can also paste the full text code from `pair` or [enter the Hub address and 
 
 - **Work through pending sessions.** Tap **去处理** on the dashboard, then swipe left or right on the pending-session bar. Tap the session title to search or switch to any other terminal.
 - **Read and reply.** A cached preview is read-only until the live screen arrives. Scroll back up to 1,000 lines, review diffs and images, and keep a separate draft for each session.
-- **Review approvals.** Check the command or affected files. Supported Codex prompts let you approve once, deny or confirm the scope of a saved rule. Use terminal keys for unrecognized prompts. If delivery is uncertain, check the output before retrying.
+- **Review Codex requests.** A short preview sits above the buttons to approve once or deny. Open Details to read the full request or confirm the scope of a saved rule. Use terminal keys when the Hub cannot verify the choices.
 - **Reach other machines.** Terminals connected through Herdr’s `hc machine` appear automatically. For independent Hub hosts, save a connection profile for each and switch as needed.
 
 | Terminal source                                                       | Mobile controls                                                                                                                                                       |

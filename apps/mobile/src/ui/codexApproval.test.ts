@@ -3,7 +3,89 @@ import { expect, it } from "vitest";
 import { readDialog } from "../herdr/dialog.ts";
 import { terminalBlocks } from "./terminalText.ts";
 import { plainScreen } from "../herdr/screen.ts";
-import { codexApproval, legacyInputPreview } from "./codexApproval.ts";
+import {
+  beforeInputPreview,
+  codexApproval,
+  inputReview,
+  legacyInputPreview,
+  reviewSummary,
+} from "./codexApproval.ts";
+
+it("shows a short non-actionable preview without removing the full script or its risk", () => {
+  const { text, dialog } = sample("terminal-input");
+  const current = codexApproval("codex", dialog, text)!;
+  const summary = reviewSummary(current.review);
+  expect(summary).toEqual({
+    title: "向终端发送 10 行",
+    location: "",
+    snippet: "set -eu ↵ git status -sb …",
+    caution: "沙箱外 · 可能直接执行",
+  });
+  expect(current.review.input?.lines).toContain('  echo "DONE"');
+  const tail = text.slice(text.indexOf("  Reason:"));
+  expect(beforeInputPreview("", text)).toBe("上一条消息");
+  expect(beforeInputPreview(text.slice(0, -tail.length), tail)).toBe(
+    "上一条消息",
+  );
+  expect(
+    reviewSummary(inputReview(legacyInputPreview("codex", tail)!)),
+  ).toEqual(summary);
+  expect(codexApproval("codex", dialog, tail)).toBeNull();
+  expect(codexApproval("codex", { ...dialog, id: "" }, text)).toBeNull();
+  const input = current.input!;
+  expect(
+    reviewSummary(
+      inputReview({
+        ...input,
+        standardWarning: false,
+        warning: "Custom warning",
+        lines: ["line", "two"],
+        enter: false,
+      }),
+    ).caution,
+  ).toBe("Custom warning · 可能直接执行");
+  expect(
+    reviewSummary(inputReview({ ...input, lines: [""], enter: true })).snippet,
+  ).toBe("回车");
+  expect(
+    reviewSummary(inputReview({ ...input, lines: ["pwd"], enter: false }))
+      .caution,
+  ).toBe("沙箱外");
+});
+
+it("retains the full input header requirement beyond 40 wrapped rows", () => {
+  const { text } = sample("terminal-input");
+  const long = text.replace(
+    "git status",
+    "segment\n".repeat(48) + "git status",
+  );
+  const parsed = readDialog("codex", long)!;
+  expect(parsed.question).toContain("send input");
+  const result = codexApproval("codex", { ...parsed, id: "tall" }, long);
+  expect(result?.review.input?.lines).toHaveLength(10);
+  expect(result?.review.input?.wrapped).toBe(true);
+  expect(result?.review.before.trim()).toBe("上一条消息");
+  expect(readDialog("codex", long.slice(long.indexOf("  Reason:")))).toBeNull();
+  expect(readDialog("codex", long.replace("(y)", "(p)"))).toBeNull();
+  expect(
+    readDialog("codex", long.replace("git status", "word\n".repeat(128))),
+  ).toBeNull();
+});
+
+it("keeps the command, file and truncation notice visible without granting a rule", () => {
+  for (const fixture of ["approval-exec", "v0156-approval-patch"]) {
+    const { text, dialog } = sample(fixture);
+    const { review } = codexApproval("codex", dialog, text)!;
+    expect(reviewSummary(review).snippet).toBe(review.code);
+    expect(
+      reviewSummary({
+        ...review,
+        environment: "Environment: lab",
+        clipped: true,
+      }),
+    ).toMatchObject({ caution: "Codex 已折叠部分命令", location: "lab" });
+  }
+});
 
 it("renders quoted terminal input once without promoting a legacy preview into an action", () => {
   const { text, dialog } = sample("terminal-input");

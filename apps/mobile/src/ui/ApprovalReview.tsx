@@ -9,7 +9,7 @@ import {
 } from "react-native";
 import { themedStyles } from "./AppTheme.tsx";
 import { BoardIcon } from "./BoardIcon.tsx";
-import type { CodexReview } from "./codexApproval.ts";
+import { reviewSummary, type CodexReview } from "./codexApproval.ts";
 
 const previewLines = 6;
 
@@ -67,6 +67,45 @@ function Command({
   );
 }
 
+export function ApprovalSummary({
+  review,
+  onExpand,
+}: {
+  review: CodexReview;
+  onExpand(): void;
+}) {
+  const { styles, colors } = useStyles();
+  const { title, input } = review;
+  const icon = input ? "keyboard" : title === "修改文件" ? "code" : "terminal";
+  const summary = reviewSummary(review);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityHint="展开授权详情"
+      onPress={onExpand}
+      style={styles.summary}
+    >
+      <View style={styles.summaryHeading}>
+        <BoardIcon name={icon} size={18} color={colors.sessionAccent} />
+        <Text style={styles.summaryTitle}>{summary.title}</Text>
+        {!!summary.location && (
+          <Text style={styles.meta}>{summary.location}</Text>
+        )}
+        {!!summary.caution && (
+          <Text style={styles.note}>{summary.caution}</Text>
+        )}
+      </View>
+      <Text
+        style={[styles.code, styles.snippet]}
+        numberOfLines={title === "修改文件" ? 1 : 2}
+        ellipsizeMode={title === "修改文件" ? "middle" : "tail"}
+      >
+        {summary.snippet}
+      </Text>
+    </Pressable>
+  );
+}
+
 export function ApprovalReview({
   review,
   fontSize,
@@ -80,6 +119,7 @@ export function ApprovalReview({
   const { width, fontScale } = useWindowDimensions();
   const [showTools, setShowTools] = useState(false);
   const { input, title, reason, environment, clipped, code, tools } = review;
+  const icon = input ? "keyboard" : title === "修改文件" ? "code" : "terminal";
   const local = /^Environment:\s*local$/.test(environment);
   const mono = [
     styles.code,
@@ -109,11 +149,7 @@ export function ApprovalReview({
         </View>
       )}
       <View style={styles.heading}>
-        <BoardIcon
-          name={input ? "keyboard" : title === "修改文件" ? "code" : "terminal"}
-          size={21}
-          color={colors.sessionAccent}
-        />
+        <BoardIcon name={icon} size={21} color={colors.sessionAccent} />
         <Text accessibilityRole="header" style={styles.title}>
           {title}
         </Text>
@@ -178,6 +214,24 @@ export function ApprovalReview({
 
 const useStyles = themedStyles((colors) =>
   StyleSheet.create({
+    summary: {
+      paddingVertical: 6,
+      gap: 4,
+      minHeight: 48,
+    },
+    summaryHeading: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      alignItems: "center",
+      columnGap: 8,
+      rowGap: 2,
+    },
+    summaryTitle: {
+      color: colors.sessionText,
+      fontSize: 16,
+      fontWeight: "600",
+    },
+    snippet: { color: colors.sessionMeta, fontSize: 13, lineHeight: 19 },
     root: {
       paddingHorizontal: 18,
       paddingTop: 6,
