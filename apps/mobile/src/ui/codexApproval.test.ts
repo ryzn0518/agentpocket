@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { readDialog } from "../herdr/dialog.ts";
+import { terminalChoices } from "./approval.ts";
 import { terminalBlocks } from "./terminalText.ts";
 import { plainScreen } from "../herdr/screen.ts";
 import {
-  beforeInputPreview,
   codexApproval,
   inputReview,
   legacyInputPreview,
@@ -23,10 +23,6 @@ it("shows a short non-actionable preview without removing the full script or its
   });
   expect(current.review.input?.lines).toContain('  echo "DONE"');
   const tail = text.slice(text.indexOf("  Reason:"));
-  expect(beforeInputPreview("", text)).toBe("上一条消息");
-  expect(beforeInputPreview(text.slice(0, -tail.length), tail)).toBe(
-    "上一条消息",
-  );
   expect(
     reviewSummary(inputReview(legacyInputPreview("codex", tail)!)),
   ).toEqual(summary);
@@ -332,6 +328,105 @@ function command(text: string, remember = false) {
   };
   return { dialog, screen, previous };
 }
+
+it.each([
+  "approval-exec",
+  "v0156-approval-exec-2opt",
+  "v0156-approval-patch",
+  "terminal-input",
+])(
+  "binds phone shortcuts to the original %s, with no replacement preview",
+  (name) => {
+    const { text, dialog } = sample(name);
+    const choices = terminalChoices("codex", dialog, text)!;
+    expect(choices.allow).toBe(dialog.options[0]);
+    expect(choices.deny).toBe(dialog.options[1]);
+    expect(choices).not.toHaveProperty("review");
+    expect(terminalChoices("codex", null, text)).toBeNull();
+    expect(terminalChoices("codex", dialog, text + "\nDone")).toBeNull();
+    expect(
+      terminalChoices("codex", { ...dialog, subject: "changed" }, text),
+    ).toBeNull();
+    const blocks = terminalBlocks(
+      text,
+      28,
+      true,
+      true,
+      true,
+      choices.promptRows,
+    );
+    const start = blocks.findIndex((b) => b.kind === "text" && b.promptStart);
+    expect(start).toBeGreaterThan(0);
+    const actual = blocks
+      .slice(start)
+      .map((b) => {
+        if (b.kind !== "text" || !b.literal)
+          throw new Error("Unexpected prompt transformation");
+        return plainScreen(b.segments);
+      })
+      .join("\n");
+    const original = plainScreen(text)
+      .trimEnd()
+      .split("\n")
+      .slice(-choices.promptRows!)
+      .map((s) => s.trimEnd())
+      .join("\n");
+    expect(actual).toBe(original);
+    expect(actual.trimStart().startsWith(dialog.question)).toBe(true);
+    if (name.endsWith("patch")) {
+      const raw = terminalBlocks(
+        text,
+        null,
+        false,
+        true,
+        true,
+        choices.promptRows,
+      );
+      for (const [list, hasBg] of [
+        [blocks, false],
+        [raw, true],
+      ] as const) {
+        const first = list.find((b) => b.kind === "text" && b.promptStart);
+        expect(
+          first?.kind === "text" && first.segments.some((s) => !!s.bg),
+        ).toBe(hasBg);
+      }
+    }
+  },
+);
+
+it("keeps earlier messages readable without folding or auto-loading content inside a command", () => {
+  const { screen, dialog } = command(
+    "cat <<'END'\n  › keep this text\n  /tmp/example.png\n  END",
+    true,
+  );
+  const choices = terminalChoices("codex", dialog, screen)!;
+  expect([choices.allow.id, choices.deny.id]).toEqual(["permit", "decline"]);
+  expect(choices.rules).toMatchObject([{ id: "2", supported: true }]);
+  const blocks = terminalBlocks(
+    screen,
+    32,
+    true,
+    true,
+    true,
+    choices.promptRows,
+  );
+  expect(blocks[0]).toMatchObject({ kind: "text", band: "prompt" });
+  expect(blocks[0]).not.toHaveProperty("literal");
+  const start = blocks.findIndex((b) => b.kind === "text" && b.promptStart);
+  expect(start).toBeGreaterThan(0);
+  expect(blocks.slice(start).every((b) => b.kind === "text" && b.literal)).toBe(
+    true,
+  );
+  expect(
+    blocks.some(
+      (b) =>
+        b.kind === "text" &&
+        b.literal &&
+        plainScreen(b.segments).includes("› keep this text"),
+    ),
+  ).toBe(true);
+});
 
 it("presents the same command and one-shot answers with two or three choices", () => {
   const code = "python3 tools/report.py";

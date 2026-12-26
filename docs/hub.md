@@ -55,7 +55,7 @@ agentpocket-hub install --profile studio --port 8790 --rex-bin "$(command -v rex
 agentpocket-hub pair --profile studio
 ```
 
-Rex 支持终端列表、输出、历史、单行文字和按键。触屏授权卡片、附件和图片预览目前只用于 Herdr。指定特定实例可加 `--rex-socket`。Hub 不会启动 Rex。
+Rex 支持终端列表、输出、历史、单行文字和按键。快捷授权、附件和图片预览目前只用于 Herdr。指定特定实例可加 `--rex-socket`。Hub 不会启动 Rex。
 
 ## 运行方式
 

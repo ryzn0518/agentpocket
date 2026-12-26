@@ -56,7 +56,7 @@ agentpocket-hub install --profile studio --port 8790 --rex-bin "$(command -v rex
 agentpocket-hub pair --profile studio
 ```
 
-If Herdr is running, Hub can include both backends. To select a specific Rex instance, pass `--rex-socket`. Rex supports reading terminal blocks, scrollback, single-line input and key presses. Approval cards, files and uploads require Herdr.
+If Herdr is running, Hub can include both backends. To select a specific Rex instance, pass `--rex-socket`. Rex supports reading terminal blocks, scrollback, single-line input and key presses. Approval shortcuts, files and uploads require Herdr.
 
 ## Troubleshooting
 

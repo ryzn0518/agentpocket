@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   type ComponentRef,
-  type ReactNode,
 } from "react";
 import {
   Keyboard,
@@ -77,9 +76,9 @@ export const TerminalOutput = memo(function TerminalOutput({
   wrap = true,
   conversation = false,
   permissionID,
+  manualInput = false,
+  showKeys = false,
   promptRows,
-  compactReview,
-  review,
   history,
   onFont,
   onImage,
@@ -93,9 +92,9 @@ export const TerminalOutput = memo(function TerminalOutput({
   wrap?: boolean;
   conversation?: boolean;
   permissionID?: string;
+  manualInput?: boolean;
+  showKeys?: boolean;
   promptRows?: number;
-  compactReview?: boolean;
-  review?: ReactNode;
   onFont?(size: number): void;
   onImage?(path: string, image?: SessionImage): void;
   imageLoader?(path: string, signal: AbortSignal): Promise<SessionImage>;
@@ -136,6 +135,7 @@ export const TerminalOutput = memo(function TerminalOutput({
       target &&
       target.id === permissionID &&
       !reading &&
+      !showKeys &&
       promptRows &&
       wrap
     ) {
@@ -145,7 +145,7 @@ export const TerminalOutput = memo(function TerminalOutput({
     } else {
       scroll.current?.scrollToEnd({ animated: false });
     }
-  }, [permissionID, promptRows, reading, wrap]);
+  }, [permissionID, promptRows, reading, showKeys, wrap]);
   const lastText = useRef(text);
   const [limit, setLimit] = useState(batchSize);
   const previousFirst = useRef(0);
@@ -161,15 +161,14 @@ export const TerminalOutput = memo(function TerminalOutput({
   }, [reading, text, limit]);
   const unit = fontSize * fontScale * 0.61;
   const columns = wrap ? Math.max(12, Math.floor((width - 20) / unit)) : null;
-  const permission = !!permissionID;
-  const hasReview = !!review || !!compactReview;
+  const permission = !!permissionID || manualInput;
   const blocks = useMemo(
     () =>
       terminalBlocks(
         parsed,
         columns,
         Boolean(onImage),
-        permission && !hasReview,
+        permission,
         conversation,
         reading || !wrap ? undefined : promptRows,
       ),
@@ -178,7 +177,6 @@ export const TerminalOutput = memo(function TerminalOutput({
       columns,
       Boolean(onImage),
       permission,
-      hasReview,
       conversation,
       reading,
       wrap,
@@ -205,7 +203,6 @@ export const TerminalOutput = memo(function TerminalOutput({
         color: palette.foreground,
       },
     ];
-    if (!blocks.length && hasReview) return null;
     if (!blocks.length)
       return (
         <Text style={[base, styles.rows, { color: palette.muted }]}>
@@ -342,7 +339,8 @@ export const TerminalOutput = memo(function TerminalOutput({
         );
       }
       const { segments, band } = block;
-      if (wrap && conversation && band === "prompt") {
+      const chat = wrap && conversation && !block.literal;
+      if (chat && band === "prompt") {
         const message = messageText(segments);
         if (message) {
           const footer = blocks[i + 1];
@@ -376,8 +374,7 @@ export const TerminalOutput = memo(function TerminalOutput({
       }
       // Respect spacing in aligned output even if a table has no borders.
       const prose =
-        wrap &&
-        conversation &&
+        chat &&
         !band &&
         !/\S(?: {3,}|\t)\S/.test(segments.map((s) => s.text).join(""));
       return (
@@ -443,7 +440,6 @@ export const TerminalOutput = memo(function TerminalOutput({
     imageLoader,
     bottom,
     permissionID,
-    hasReview,
   ]);
 
   useEffect(() => {
@@ -544,7 +540,7 @@ export const TerminalOutput = memo(function TerminalOutput({
             return;
           }
           if (delta < 0 && (remaining > 20 || y < -24) && canHold) {
-            if (following.current) {
+            if (following.current || (permission && !reading && y < -24)) {
               following.current = false;
               onHold?.();
             }
@@ -589,24 +585,7 @@ export const TerminalOutput = memo(function TerminalOutput({
         }}
       >
         {wrap ? (
-          <View style={styles.page}>
-            {output}
-            {review && permissionID && (
-              <View
-                key={permissionID}
-                style={!!blocks.length && styles.withContext}
-                onLayout={({ nativeEvent }) => {
-                  prompt.current = {
-                    id: permissionID,
-                    y: nativeEvent.layout.y,
-                  };
-                  if (following.current) bottom();
-                }}
-              >
-                {review}
-              </View>
-            )}
-          </View>
+          <View style={styles.page}>{output}</View>
         ) : (
           <ScrollView
             horizontal
@@ -678,11 +657,6 @@ const useStyles = themedStyles((colors) =>
   StyleSheet.create({
     container: { flex: 1 },
     page: { paddingVertical: 6, minWidth: "100%" },
-    withContext: {
-      marginTop: 16,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.sessionLine,
-    },
     rows: { paddingHorizontal: 10 },
     rule: { flexDirection: "row", alignItems: "center", gap: 7 },
     stroke: { minWidth: 8, height: 1, opacity: 0.55 },

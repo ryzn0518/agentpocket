@@ -45,6 +45,7 @@ type TerminalBlock =
       kind: "text";
       segments: AnsiSegment[];
       band?: TerminalBand;
+      literal?: boolean;
       promptStart?: boolean;
       separator?: boolean;
     }
@@ -60,6 +61,39 @@ export function terminalBlocks(
   showImages = false,
   literal = false,
   compact = false,
+  promptRows?: number,
+) {
+  const lines = terminalLines(text, columns);
+  const start = lines.length - (promptRows ?? 0);
+  // Preserve the layout of earlier turns while a request is waiting.
+  // End every card, table and image scan before the verified prompt.
+  if (
+    literal &&
+    compact &&
+    columns !== null &&
+    start > 0 &&
+    start < lines.length
+  )
+    return [
+      ...groupRows(lines.slice(0, start), columns, showImages, false, true),
+      ...groupRows(lines.slice(start), columns, false, true, false, promptRows),
+    ];
+  return groupRows(
+    lines,
+    columns,
+    showImages && !literal,
+    literal,
+    compact,
+    promptRows,
+  );
+}
+
+function groupRows(
+  lines: ReturnType<typeof terminalLines>,
+  columns: number | null,
+  showImages: boolean,
+  literal: boolean,
+  compact: boolean,
   promptRows?: number,
 ) {
   const blocks: TerminalBlock[] = [];
@@ -81,7 +115,6 @@ export function terminalBlocks(
       last.text += segment.text;
     } else paragraph.push({ ...segment });
   };
-  const lines = terminalLines(text, columns);
   const values = lines.map(lineText);
   const rows = highlightRows(lines, values);
   if (compact && !literal && columns !== null) {
@@ -105,6 +138,23 @@ export function terminalBlocks(
     }
   }
   const promptStart = literal && promptRows ? lines.length - promptRows : -1;
+  if (columns !== null && promptStart >= 0) {
+    // A terminal-wide ANSI fill behind a prompt becomes a ragged stripe
+    // behind each word on iOS. In reading mode only, let the phone paint
+    // uniform rows and the selected choice. Keep inline colours and diffs.
+    const panel = rows[promptStart]?.segments[0]?.bg;
+    if (panel) {
+      for (let i = promptStart; i < rows.length; i++) {
+        const row = rows[i]!;
+        const bg = row.segments[0]?.bg;
+        if (!bg || row.segments.some((s) => s.inverse || s.bg !== bg)) continue;
+        const selected = /^\s*[›❯]\s+\d+\.\s/u.test(values[i]!);
+        if (bg !== panel && !selected) continue;
+        row.segments = row.segments.map((s) => ({ ...s, bg: undefined }));
+        if (selected) row.band = "prompt";
+      }
+    }
+  }
   // Anchor each picture to its last mention, never to the live prompt.
   // Scan backwards so prepending history cannot displace a newer preview.
   const pictures: { row: number; path: string }[] = [];
@@ -183,6 +233,7 @@ export function terminalBlocks(
         kind: "text",
         segments: paragraph,
         band: line.band,
+        ...(literal ? { literal: true } : {}),
         ...(i === promptStart ? { promptStart: true } : {}),
         ...(separator ? { separator: true } : {}),
       });

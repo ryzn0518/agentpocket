@@ -82,13 +82,13 @@ You can also paste the full text code from `pair` or [enter the Hub address and 
 
 - **Work through pending sessions.** Tap **去处理** on the dashboard, then swipe left or right on the pending-session bar. Tap the session title to search or switch to any other terminal.
 - **Read and reply.** A cached preview is read-only until the live screen arrives. Scroll back up to 1,000 lines, review diffs and images, and keep a separate draft for each session.
-- **Review Codex requests.** A short preview sits above the buttons to approve once or deny. Open Details to read the full request or confirm the scope of a saved rule. Use terminal keys when the Hub cannot verify the choices.
+- **Answer Codex and Claude Code in place.** Read the original terminal prompt and tap **Yes** at the bottom right to approve this request or **No** to decline. Use the numbered shortcut for other choices. If the prompt can't be verified, use the terminal keys.
 - **Reach other machines.** Terminals connected through Herdr’s `hc machine` appear automatically. For independent Hub hosts, save a connection profile for each and switch as needed.
 
 | Terminal source                                                       | Mobile controls                                                                                                                                                       |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Herdr Core                                                            | Read output and history, send messages and keys, and respond to recognized Claude Code and Codex approvals. Image and attachment support depends on the Core version. |
-| [Rex IDE (experimental)](docs/hub.en.md#experimental-rex-ide-support) | Read output and history, send single-line text and keys. Rex can share a Hub and pairing code with Herdr. Approval cards and attachments require Herdr.               |
+| [Rex IDE (experimental)](docs/hub.en.md#experimental-rex-ide-support) | Read output and history, send single-line text and keys. Rex can share a Hub and pairing code with Herdr. Approval shortcuts and attachments require Herdr.           |
 
 ## Repository layout
 

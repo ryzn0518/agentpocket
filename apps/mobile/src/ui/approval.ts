@@ -2,7 +2,11 @@ import type { HerdrDialog } from "../herdr/contracts.ts";
 import { readDialog } from "../herdr/dialog.ts";
 import { agentForApp } from "../herdr/presentation.ts";
 import { plainScreen } from "../herdr/screen.ts";
-import { codexApproval, type CodexReview } from "./codexApproval.ts";
+import {
+  codexApproval,
+  codexChoices,
+  type CodexReview,
+} from "./codexApproval.ts";
 
 // Collapse only Claude's complete Bash panel. The dashed frame is optional
 // on older clients. Leave unfamiliar or partially visible prompts intact.
@@ -70,16 +74,18 @@ function claudeReview(
 // Claude keeps persistent grants and mode changes in the terminal. The Hub
 // exposes only Yes and No. Preserve their actual display numbers even if an
 // option wraps over several rows. Never send a number inferred by the UI.
-export function quickApproval(
+function claudeChoices(
   agent: string | null | undefined,
   dialog: HerdrDialog | null,
   text: string,
 ) {
-  if (!agent || !dialog?.id || dialog.family !== "permission") return null;
-  if (agentForApp(agent) !== "claude") {
-    const approval = codexApproval(agent, dialog, text);
-    return approval && { ...approval, provider: "Codex" };
-  }
+  if (
+    !agent ||
+    agentForApp(agent) !== "claude" ||
+    !dialog?.id ||
+    dialog.family !== "permission"
+  )
+    return null;
   const [allow, deny] = dialog.options;
   if (
     dialog.question !== "Do you want to proceed?" ||
@@ -126,7 +132,9 @@ export function quickApproval(
     promptRows: start < 0 ? undefined : rows.length - start,
     title: parsed.subject?.startsWith("Bash command") ? "执行命令" : "操作授权",
     input: null,
-    review: claudeReview(text, rows, start, question),
+    rows,
+    start,
+    question,
     allow,
     deny,
     rules: parsed.options.slice(1, -1).map(({ label }, index) => ({
@@ -138,4 +146,33 @@ export function quickApproval(
   };
 }
 
-export type QuickApproval = NonNullable<ReturnType<typeof quickApproval>>;
+// Only bind live, verified option IDs to the phone's terminal shortcuts.
+// Never turn a remembered rule into a one-time "Yes" or infer a key from
+// the current cursor position.
+export function terminalChoices(
+  agent: string | null | undefined,
+  dialog: HerdrDialog | null,
+  text: string,
+) {
+  const match =
+    codexChoices(agent, dialog, text) ?? claudeChoices(agent, dialog, text);
+  if (!match) return null;
+  const { allow, deny, rules, promptRows } = match;
+  return { allow, deny, rules, promptRows };
+}
+export type TerminalChoices = NonNullable<ReturnType<typeof terminalChoices>>;
+
+export function quickApproval(
+  agent: string | null | undefined,
+  dialog: HerdrDialog | null,
+  text: string,
+) {
+  if (agent && agentForApp(agent) === "codex") {
+    const approval = codexApproval(agent, dialog, text);
+    return approval && { ...approval, provider: "Codex" };
+  }
+  const match = claudeChoices(agent, dialog, text);
+  if (!match) return null;
+  const { rows, start, question, ...choices } = match;
+  return { ...choices, review: claudeReview(text, rows, start, question) };
+}

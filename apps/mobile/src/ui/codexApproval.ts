@@ -67,11 +67,16 @@ export function reviewSummary(review: CodexReview) {
   };
 }
 
-function actionReview(subject: string, edit: boolean): CodexReview | null {
-  const marker = (
+function actionMarker(subject: string, edit: boolean) {
+  return (
     edit ? /^[ \t]*Destination:[ \t]+(?=\S)/m : /^[ \t]*\$[ \t]+(?=\S)/m
   ).exec(subject);
-  if (!marker) return null;
+}
+function actionReview(
+  subject: string,
+  edit: boolean,
+  marker: RegExpExecArray,
+): CodexReview {
   // Extract fields only above the first command / destination. All subsequent
   // lines, including apparent field names inside a heredoc, are literal.
   let detail = subject.slice(0, marker.index).trim();
@@ -128,7 +133,7 @@ function previousOutput(rows: string[]) {
 
 // Match shortcuts against the current screen without shortening its text.
 // The gateway, never the UI, owns the keystrokes.
-export function codexApproval(
+export function codexChoices(
   agent: string | null | undefined,
   dialog: HerdrDialog | null,
   text: string,
@@ -172,10 +177,8 @@ export function codexApproval(
     dialog.question !== "Would you like to run the following command?"
   )
     return null;
-  const review = input
-    ? inputReview(input)
-    : actionReview(dialog.subject, edit);
-  if (!review) return null;
+  const marker = input ? null : actionMarker(dialog.subject, edit);
+  if (!input && !marker) return null;
   if (input && (dialog.rules?.length || parsed.ruleRows.length)) return null;
   const rows = text.split("\n");
   while (rows.length && !plainScreen(rows.at(-1)!).trim()) rows.pop();
@@ -204,16 +207,40 @@ export function codexApproval(
   return {
     rules,
     input,
-    review: { ...review, ...previousOutput(rows.slice(0, start)) },
+    marker,
+    edit,
+    rows,
+    start,
     promptRows: rows.length - start,
-    title: review.title,
     allow,
     deny,
   };
 }
 
+// The Mac workspace has a separate command preview. Mobile mirrors the
+// original terminal and only needs the verified choices above.
+export function codexApproval(
+  agent: string | null | undefined,
+  dialog: HerdrDialog | null,
+  text: string,
+) {
+  const match = codexChoices(agent, dialog, text);
+  if (!match || !dialog) return null;
+  const { input, marker, edit, rows, start, ...choices } = match;
+  const review = input
+    ? inputReview(input)
+    : marker && actionReview(dialog.subject, edit, marker);
+  if (!review) return null;
+  return {
+    ...choices,
+    input,
+    review: { ...review, ...previousOutput(rows.slice(0, start)) },
+    title: review.title,
+  };
+}
+
 // A legacy gateway has no dialog ID for terminal input. A local parse can
-// improve readability but must never create actionable answers.
+// reveal the manual keyboard but must never create actionable answers.
 export function legacyInputPreview(
   agent: string | null | undefined,
   text: string,
@@ -236,16 +263,4 @@ export function legacyInputPreview(
   if (start < 0) return null;
   const preview = terminalInput(inputQuestion, body.slice(start).trimEnd());
   return preview?.standardWarning ? preview : null;
-}
-
-// Show earlier conversation on an older Hub without repeating the request.
-// A scrollback boundary is for display only, never for recovering actions.
-export function beforeInputPreview(context: string, output: string) {
-  const text = context + output;
-  const rows = text.split("\n");
-  const header = rows.findLastIndex(
-    (row) => plainScreen(row).trim() === inputQuestion,
-  );
-  if (header >= 0) return rows.slice(0, header).join("\n");
-  return context;
 }
