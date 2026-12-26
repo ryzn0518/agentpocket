@@ -6,16 +6,30 @@ use std::{
     fs,
     net::SocketAddr,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use tokio::net::UnixListener;
 
 pub struct Monitor(pub(super) App);
 pub struct Listener {
     app: App,
-    socket: Option<UnixListener>,
+    socket: Option<StatusSocket>,
     address: SocketAddr,
 }
+struct StatusSocket {
+    listener: UnixListener,
+    file: PathBuf,
+    created: fs::Metadata,
+}
+
+impl Drop for StatusSocket {
+    fn drop(&mut self) {
+        // Unlink while our listener is still open. A rapid restart must not
+        // have to probe a closing listener or remove a replacement socket.
+        let _ = unlink_same_socket(&self.file, &self.created);
+    }
+}
+
 const BAD_PATH: &str = "本机状态接口不可用，请检查 Hub 配置目录和权限";
 const UNAVAILABLE: &str = "本机 Hub 尚未就绪，请刷新或检查运行日志";
 fn path(cfg: &Config) -> LocalResult<PathBuf> {
@@ -31,6 +45,15 @@ fn owned_socket(meta: &fs::Metadata) -> bool {
         && meta.uid() == unsafe { libc::geteuid() }
         && meta.mode() & 0o077 == 0
 }
+fn unlink_same_socket(file: &Path, original: &fs::Metadata) -> LocalResult<()> {
+    let current = fs::symlink_metadata(file).map_err(|_| BAD_PATH)?;
+    if !owned_socket(&current) || current.dev() != original.dev() || current.ino() != original.ino()
+    {
+        return Err(BAD_PATH);
+    }
+    fs::remove_file(file).map_err(|_| BAD_PATH)
+}
+
 impl Monitor {
     pub fn bind(self, address: SocketAddr) -> LocalResult<Listener> {
         let app = self.0;
@@ -42,11 +65,19 @@ impl Monitor {
                 {
                     return Err(BAD_PATH);
                 }
-                fs::remove_file(&file).map_err(|_| BAD_PATH)?;
+                unlink_same_socket(&file, &meta)?;
             }
-            let socket = UnixListener::bind(&file).map_err(|_| BAD_PATH)?;
+            let listener = UnixListener::bind(&file).map_err(|_| BAD_PATH)?;
             fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).map_err(|_| BAD_PATH)?;
-            Some(socket)
+            let created = fs::symlink_metadata(&file).map_err(|_| BAD_PATH)?;
+            if !owned_socket(&created) {
+                return Err(BAD_PATH);
+            }
+            Some(StatusSocket {
+                listener,
+                file,
+                created,
+            })
         } else {
             None
         };
@@ -74,7 +105,7 @@ impl Listener {
         };
         let limit = Arc::new(Semaphore::new(4));
         loop {
-            let (mut stream, _) = socket.accept().await.map_err(|_| UNAVAILABLE)?;
+            let (mut stream, _) = socket.listener.accept().await.map_err(|_| UNAVAILABLE)?;
             if !stream
                 .peer_cred()
                 .is_ok_and(|cred| cred.uid() == unsafe { libc::geteuid() })

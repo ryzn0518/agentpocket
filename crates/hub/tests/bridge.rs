@@ -388,8 +388,10 @@ async fn private_monitor_verifies_process_address_and_token() {
     assert!(probe(pid, addr, false).await.unwrap().is_err());
     task.abort();
     let _ = task.await;
+    assert!(!dir.join(".ap.sock").try_exists().unwrap());
     let restarted = endpoints(&cfg).unwrap().1.bind(addr).unwrap();
     drop(restarted);
+    assert!(!dir.join(".ap.sock").try_exists().unwrap());
 }
 #[tokio::test]
 async fn monitor_never_replaces_an_unrelated_file_or_listener() {
@@ -408,4 +410,30 @@ async fn monitor_never_replaces_an_unrelated_file_or_listener() {
     let first = endpoints(&cfg).unwrap().1.bind(addr).unwrap();
     assert!(endpoints(&cfg).unwrap().1.bind(addr).is_err());
     drop(first);
+    assert!(!status.try_exists().unwrap());
+}
+
+#[tokio::test]
+async fn monitor_shutdown_preserves_replacements_at_the_same_path() {
+    use agentpocket_hub::server::endpoints;
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let cfg = monitored_config(dir.path());
+    let addr = (cfg.bind, cfg.port).into();
+    let status = dir.path().join(".ap.sock");
+    let bind = || endpoints(&cfg).unwrap().1.bind(addr).unwrap();
+
+    let old = bind();
+    fs::remove_file(&status).unwrap();
+    let replacement = bind();
+    drop(old);
+    let _client = tokio::net::UnixStream::connect(&status).await.unwrap();
+    drop(replacement);
+    assert!(!status.try_exists().unwrap());
+
+    let old = bind();
+    fs::remove_file(&status).unwrap();
+    fs::write(&status, b"keep me").unwrap();
+    drop(old);
+    assert_eq!(fs::read(status).unwrap(), b"keep me");
 }

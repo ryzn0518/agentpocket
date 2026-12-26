@@ -82,7 +82,22 @@ jobs:
           cd release
           files=(agentpocket-hub-{darwin,linux}-{arm64,x64} install.sh LICENSE)
           sha256sum "${files[@]}" > SHA256SUMS
+          cat > "$RUNNER_TEMP/hub-notes.md" <<'NOTES'
+          Connect your phone to existing Herdr sessions over NetBird. The standalone Rust Hub runs on macOS and Linux, on both Arm64 and x86-64. Rex support is experimental.
+
+          **First install** · Start Herdr, download and inspect `install.sh`, then run these commands in a private terminal.
+
+          ```sh
+          bash install.sh --dry-run
+          bash install.sh
+          ~/.local/bin/agentpocket-hub pair
+          ```
+
+          Keep the QR code private. It contains your access token. If you already have a profile, follow the [upgrade steps](https://github.com/ryzn0518/agentpocket/blob/main/docs/hub.en.md#profiles-and-services) to keep your pairing.
+
+          Build the [Mac desktop app and mobile client](https://github.com/ryzn0518/agentpocket#readme) from source. [中文安装和配对指南](https://github.com/ryzn0518/agentpocket/blob/main/README.zh-CN.md)
+          NOTES
           gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
             --title "AgentPocket Hub ${GITHUB_REF_NAME#hub-v}" \
-            --notes 'Native Hub for macOS and Linux. Build the AgentPocket mobile app from source.' \
+            --notes-file "$RUNNER_TEMP/hub-notes.md" \
             "${files[@]}" SHA256SUMS
