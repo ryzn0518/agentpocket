@@ -1,129 +1,133 @@
 <p align="center">
-  <img src="assets/icon.png" width="96" alt="AgentPocket icon" />
+  <img src="apps/desktop/src-tauri/icons/icon.png" width="112" alt="AgentPocket icon" />
 </p>
 
 # AgentPocket
 
-**English** · [简体中文](README.zh-CN.md)
+**Keep working in Claude Code and Codex from your phone.**
 
-**Pick up a running Claude Code or Codex session from your phone.**
+You asked Codex to run the tests before you left. On the way out, you remember dark mode. Open the same terminal on your phone and ask it to check that, too. If Claude Code is waiting for permission on another machine, you can review the command on your phone.
 
-AgentPocket connects to your Mac or Linux server over NetBird. While you're away from your desk, you can read terminal output and send follow-up instructions. When you return, continue in the same terminal.
+Your phone connects to **AgentPocket Hub** over NetBird. Pair once to reach the local and remote terminals already connected to Herdr on that host. You can also connect Rex.
+
+Claude Code and Codex manage their own conversation context. Herdr manages the terminals. If your phone disconnects, you can reconnect to the same running session. AgentPocket cannot reconstruct a session that has ended.
+
+[Get started](#get-started) · [Mac app](#1-start-hub-on-your-computer) · [Connect Rex](docs/hub.en.md#experimental-rex-ide-support) · [Upgrade](docs/hub.en.md#profiles-and-services) · [简体中文](README.zh-CN.md)
 
 <p align="center">
-  <img src="assets/agentpocket-sketch.jpg" width="760" alt="AgentPocket sketch showing Claude Code and Codex sessions on the left and a follow-up request to test dark mode in Codex on the right." />
+  <img src="docs/assets/agentpocket-sketch.jpg" width="640" alt="A phone lists Claude Code and Codex sessions. The next screen asks Codex to test dark mode in the same terminal." />
   <br />
-  <em>Pick a session and ask Codex to test dark mode, too. Illustrated with sample data.</em>
+  <em>Your phone and computer share the same terminal. Illustration with sample sessions.</em>
 </p>
 
-**Herdr and Rex share one gateway on each host, so you only need to pair once.** Herdr supports remote sessions, images, and touch controls for recognized approval prompts. With Rex, you can read terminal output, scroll through history, and send single-line messages and key presses.
+## Get started
 
-[Install the gateway](docs/host.en.md) · [Roadmap](#roadmap) · [Documentation](#documentation)
+Open [Herdr](https://herdr.dev/download/) on your Mac or Linux host. Connect it and your phone to the same NetBird network. Allow the phone to reach the host on Hub’s TCP port, which defaults to `8787`. You can use an existing network.
 
-## How it connects
+**Build the mobile app yourself.** Sign and install the iOS app or export an IPA with your own credentials. For Android, build your own APK. Run the commands below from the repository root. If you already have Hub and the app, [skip to pairing](#3-pair-and-verify).
 
-If you're upgrading from CCDriver Mobile, your saved connections still work. The management command is still `ccdriver-host`, and pairing codes still start with `ccdriver:v1:`.
+### 1. Start Hub on your computer
 
-- Herdr runs your agents and manages local and remote sessions.
-- One gateway on your computer connects to Herdr Core and Rex. Pair your phone once to access both.
-- The mobile app gives you a session list, a terminal reader, and touch controls.
-- NetBird provides the private network and controls which devices can reach the gateway.
-
-The app uses HTTP over NetBird. Your agents keep running in their existing sessions, and Herdr continues to handle remote connections.
-
-## Current support
-
-**Herdr Core** is the primary backend. The app supports the following workflows.
-
-- Find sessions by status — needs attention, working, ready for review, or waiting for input.
-- See local terminals and remote sessions connected through `hc machine`.
-- Search sessions, filter by machine, pin favorites, and switch between saved connections.
-- Follow live terminal output and scroll back up to 1,000 lines.
-- Switch between reader and terminal views, with code blocks, tool output, and unified diffs.
-- Respond to recognized approval prompts, questions, and single-choice menus from Codex, Claude, and other agents.
-- For supported Codex prompts, tap a numbered choice. Remembering a rule requires a second confirmation showing its scope. With older gateways, use the terminal for this choice.
-- Navigate supported terminal menus, including some multi-select menus. Model selection stays in Herdr's terminal.
-- Send messages, type directly into a terminal, and use common terminal keys.
-- Attach images and view, save, or share images from session output.
-- Read a cached preview while a session reconnects. Only a live screen enables input or approvals. The phone keeps text previews for up to 24 sessions in memory for 15 minutes.
-- Gateway 0.1.3 adds priority previews for waiting sessions and streams screen changes. A new stream starts with a complete screen. Older gateways and interrupted streams fall back to polling.
-- Check the terminal before retrying an action whose delivery the app couldn't confirm. The app never resends it automatically.
-- Keep drafts, pending attachments, and color preferences separate for each session.
-- Install and manage the gateway as a background service and pair by QR code.
-
-**Build the mobile app from source.** Sign and install it with Xcode or export an IPA for iOS. Build your own APK for Android. GitHub Releases contain only the macOS and Linux gateway. We've tested Herdr on a Mac and a physical iPhone. Android still needs device testing.
-
-**Rex IDE support is experimental.** Rex and Herdr share a gateway, port, and access token. The session list identifies the backend for each terminal. Rex supports terminal output, scrollback, single-line input, and key presses. Editor access and touch approval cards are still pending. See [Set up Rex IDE](docs/host.en.md#experimental-rex-ide-support).
-
-## Install the gateway
-
-Connect to NetBird on your Mac or Linux computer. Start Herdr, Rex, or both, then run the installer.
+**On macOS**, the AgentPocket Hub app shows session counts and connection diagnostics, manages the background service and displays a pairing code. Install the Xcode Command Line Tools, stable Rust, Node.js 24+ and pnpm 10.12.1.
 
 ```sh
-curl -fsSL https://github.com/ryzn0518/agentpocket/releases/latest/download/install.sh | bash
+pnpm install --frozen-lockfile
+pnpm desktop:build
+open "target/release/bundle/macos/AgentPocket Hub.app"
 ```
 
-The installer detects your NetBird address, running Herdr Core or Rex services, and existing connections. It registers a background service and displays a QR code in the terminal. Scan it with AgentPocket to save the address and token, or paste the full connection code into the app. Run the same command again to update.
+The button at the bottom left opens NetBird or its [official installation guide](https://docs.netbird.io/get-started/install/macos). Select an existing profile or click **新建** (New), confirm, then click **启动** (Start). The Mac app selects a free port, so check the actual port when configuring NetBird.
 
-The installer downloads the latest published [GitHub Release](https://github.com/ryzn0518/agentpocket/releases). For pairing and configuration, follow the [gateway setup guide](docs/host.en.md). The [maintainer guide](docs/host-development.md) covers source builds, custom deployments, and releases in Simplified Chinese.
+When the app shows **运行正常** (Healthy), choose **手机配对 → 显示配对码** (Pair phone → Show code). Hub keeps running after you quit the app.
+
+<details>
+<summary>Preview the Mac app</summary>
+
+![AgentPocket Hub on macOS showing sample session counts, connection checks and a NetBird shortcut](docs/assets/desktop-overview.png)
+
+[Desktop guide in Chinese](docs/desktop.md)
+
+</details>
+
+**On Linux or a Mac without the desktop app**, use the installer in the repository root or download and inspect `install.sh` from the [latest Hub release](https://github.com/ryzn0518/agentpocket/releases/latest). For a first install, run these commands in a private, interactive terminal. Skip this step if the desktop app already started your service.
+
+```sh
+bash install.sh --dry-run
+bash install.sh
+~/.local/bin/agentpocket-hub pair
+```
+
+The first command checks your setup. The second downloads and verifies the matching binary, then installs and starts Hub. The last one shows your QR and text codes. The standalone Hub runs without Node.js or Rust. See [building from source](docs/hub.en.md#build-from-source) or [upgrading an existing profile](docs/hub.en.md#profiles-and-services).
+
+### 2. Build the mobile app
+
+Use Node.js 24+ and pnpm 10.12.1. Set your application ID in the ignored `apps/mobile/.env.local` file. For an upgrade, keep the original application ID and signing identity.
+
+- **iPhone** requires iOS 18+, a Mac, Xcode and CocoaPods. Set `AGENTPOCKET_IOS_BUNDLE_ID`, connect and unlock the device, then run `pnpm ios:install`. The Release build runs without Metro.
+- **Android** requires the Android SDK and a JDK. Set `AGENTPOCKET_ANDROID_PACKAGE`, run `pnpm install --frozen-lockfile` and `pnpm --dir apps/mobile exec expo prebuild --platform android`. Configure signing in the generated project, then run `./gradlew assembleRelease` from `apps/mobile/android`.
+
+### 3. Pair and verify
+
+Tap **扫描电脑二维码** (Scan QR code), check the host and port, then tap **保存并连接** (Save and connect). If the Mac app hides the QR code, click **显示配对码** again. Open a familiar session and check its latest output against the computer.
+
+You can also paste the full text code from `pair` or [enter the Hub address and token manually](docs/hub.en.md#first-connection). **Both codes contain the access token. Keep them private.** If the connection times out, see [troubleshooting](docs/hub.en.md#troubleshooting).
+
+## What you can do
+
+- **Work through pending sessions.** Tap **去处理** on the dashboard, then swipe left or right on the pending-session bar. Tap the session title to search or switch to any other terminal.
+- **Read and reply.** A cached preview is read-only until the live screen arrives. Scroll back up to 1,000 lines, review diffs and images, and keep a separate draft for each session.
+- **Review approvals.** Check the command or affected files. Supported Codex prompts let you approve once, deny or confirm the scope of a saved rule. Use terminal keys for unrecognized prompts. If delivery is uncertain, check the output before retrying.
+- **Reach other machines.** Terminals connected through Herdr’s `hc machine` appear automatically. For independent Hub hosts, save a connection profile for each and switch as needed.
+
+| Terminal source                                                       | Mobile controls                                                                                                                                                       |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Herdr Core                                                            | Read output and history, send messages and keys, and respond to recognized Claude Code and Codex approvals. Image and attachment support depends on the Core version. |
+| [Rex IDE (experimental)](docs/hub.en.md#experimental-rex-ide-support) | Read output and history, send single-line text and keys. Rex can share a Hub and pairing code with Herdr. Approval cards and attachments require Herdr.               |
+
+## Repository layout
+
+The phone sends HTTP requests over NetBird. Hub checks the bearer token and forwards each request to local Herdr Core or Rex. Herdr manages its own remote connections. The desktop app and CLI share the same Rust service management code.
+
+| Directory                      | Purpose                                               |
+| ------------------------------ | ----------------------------------------------------- |
+| [apps/mobile](apps/mobile)     | React Native and Expo app for iOS and Android         |
+| [apps/desktop](apps/desktop)   | Tauri and React app for macOS, including the menu bar |
+| [crates/hub](crates/hub)       | Rust service, CLI and service management              |
+| [protocol](protocol/README.md) | Wire contract, shared fixtures and integration tests  |
+| [scripts](scripts)             | Builds, packaging and installer checks                |
 
 ## Roadmap
 
-Priorities may change as we learn from everyday use. The [project comparison](docs/comparison.md) explains which features we drew from other projects and where their scope differs.
-
-### Near term
-
-- Make installation, background operation, rollback, and connection recovery more reliable.
-- Support more complex approvals, multi-select prompts, and multi-step forms.
-- Improve iOS release builds on physical devices, including builds that run without a Metro server.
-- Test Android installation, connectivity, and everyday workflows.
-- Verify Rex connectivity, common agent status reports, and refresh performance across multiple windows on macOS and iPhone.
-
-### Medium term
-
-- Test multiline paste, touch approvals, and event notifications in Rex.
-- Document which Herdr Core versions support session files, images, and terminal menus.
-- Add support for more agents and prompt formats based on user feedback.
-- Explore improvements to device pairing and connection management.
-
-### Longer-term ideas
-
-- Distribute builds to a regular group of testers through TestFlight or another channel.
-- Explore starting agents, following chat threads, and working with projects from a phone while keeping Herdr's existing session model.
-- Explore Rex chat history, workspaces, and actions across sessions.
+- **Reliability.** Recover from network drops, open sessions faster, preserve the full approval context and verify builds on physical iOS and Android devices.
+- **More terminal controls.** Expand multi-select and multi-step prompts, test Rex refresh across windows, multiline input and events, and document file support across Herdr Core versions.
+- **Under consideration.** TestFlight distribution, starting agents from a phone and browsing Rex chat history.
 
 ## Documentation
 
-The [gateway installation guide](docs/host.en.md) is available in English. The following guides are in Simplified Chinese.
+[Hub setup and troubleshooting](docs/hub.en.md) · [Wire contract](protocol/README.md)
 
-- [Product overview and everyday use](docs/introduction.md)
-- [Gateway installation](docs/host.md)
-- [Build from source, configure NetBird, and troubleshoot connections](docs/install.md)
-- [Architecture and network design](docs/architecture.md)
-- [Feature comparison with related projects](docs/comparison.md)
-- [Gateway maintenance and releases](docs/host-development.md)
+Chinese guides cover [daily use](docs/introduction.md), [mobile builds](docs/install.md), [architecture](docs/architecture.md#请求路径), [comparisons with Collie, herdr-mobile and T3 Code](docs/comparison.md) and [Hub releases](docs/hub-development.md).
 
 ## Development
 
-Use Node.js 24 or later and pnpm 10.12.1.
+Use Node.js 24+, pnpm 10.12.1 and stable Rust. Run the checks from the repository root.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm test
+pnpm test:hub
+pnpm test:protocol
 pnpm format:check
+cargo fmt --all --check
 ```
 
-Run `pnpm start` for mobile development. To install the gateway from source, run `node install.mjs`. For foreground debugging, run `pnpm gateway --bind <NETBIRD_IPV4>` with your computer’s NetBird IPv4 address.
-
-Set `AGENTPOCKET_IOS_BUNDLE_ID` or `AGENTPOCKET_ANDROID_PACKAGE` in an untracked `.env.local` file before generating the native project. For upgrades, use the same application identifier and signing credentials as the installed app.
-
-On a Mac, connect your iPhone and run `pnpm ios:install` to build and install the Release configuration. Keep source compilation enabled for native Expo modules. After dependency changes, verify the Release build on a physical device.
+Run `pnpm start` for mobile development. Keep Expo native modules compiled from source when building for iOS.
 
 ## License and credits
 
 AgentPocket is released under the [MIT License](LICENSE).
 
-- The client, controller, and gateway originated in the Herdr integration in the T3 Code workspace. See the [T3 Code MIT license](licenses/t3code-MIT.txt).
+- The client, controller, and initial host integration originated in the Herdr integration in the T3 Code workspace. See the [T3 Code MIT license](licenses/t3code-MIT.txt).
 - The approval and single-choice prompt parsers, terminal captures, and ANSI parser reuse code and fixtures from [AltanS/collie](https://github.com/AltanS/collie) at `d7d7ca2`. See the [Collie MIT license](licenses/collie-MIT.txt).
 - [tuan3w/herdr-mobile](https://github.com/tuan3w/herdr-mobile) inspired the status groups, touch response cards, session switcher, and terminal interactions. No GPL-licensed Dart code was copied.

@@ -1,0 +1,88 @@
+name: AgentPocket Hub
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["hub-v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm format:check
+      - run: cargo fmt --all --check
+      - run: pnpm test:hub
+      - run: pnpm test:protocol
+      - run: bash scripts/test-installer.sh
+      - run: bash -n scripts/ios.sh
+      - if: runner.os == 'macOS'
+        run: |
+          pnpm desktop:build
+          cargo test -p agentpocket-desktop --locked --release
+          node --experimental-transform-types protocol/mobile.mjs "target/release/bundle/macos/AgentPocket Hub.app/Contents/Resources/agentpocket-hub"
+
+  package:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/hub-v')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check version and build native Hub
+        run: |
+          version=$(awk -F '"' '/^version = / {print $2; exit}' crates/hub/Cargo.toml)
+          test "$GITHUB_REF_NAME" = "hub-v$version"
+          bash scripts/package-hub.sh
+          bash scripts/test-installer.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-${{ matrix.os }}
+          path: dist/hub/agentpocket-hub-*
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/hub-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hub-*
+          path: release
+          merge-multiple: true
+      - name: Publish only the four Hub binaries, installer, license and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp install.sh LICENSE release/
+          cd release
+          files=(agentpocket-hub-{darwin,linux}-{arm64,x64} install.sh LICENSE)
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
+            --title "AgentPocket Hub ${GITHUB_REF_NAME#hub-v}" \
+            --notes 'Native Hub for macOS and Linux. Build the AgentPocket mobile app from source.' \
+            "${files[@]}" SHA256SUMS

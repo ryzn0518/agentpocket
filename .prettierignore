@@ -3,4 +3,8 @@ ios
 android
 .expo
 dist
-src/vendor
+apps/mobile/src/vendor
+apps/desktop/src-tauri/gen
+apps/desktop/src-tauri/target
+/target
+/pnpm-lock.yaml

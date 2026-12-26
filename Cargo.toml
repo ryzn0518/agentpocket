@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/hub", "apps/desktop/src-tauri"]
+default-members = ["crates/hub"]
+
+[profile.release]
+strip = true

@@ -1,10 +1,12 @@
 node_modules/
+.pnpm-store/
 .expo/
 ios/
 android/
 dist/
 coverage/
 .ccdriver/
+.agentpocket/
 .env
 .env.*
 *.log
@@ -12,6 +14,15 @@ coverage/
 *.mobileprovision
 .DS_Store
 *.apk
+*.app/
+*.app.zip
+*.dmg
+*.xcarchive.zip
+*.xcconfig.local
+*.entitlements.local
+*.xcuserdata/
+*.keychain-db
+*.keychain
 *.aab
 *.xcarchive/
 *.xcuserstate
@@ -28,3 +39,6 @@ coverage/
 *.xcresult/
 *.bundle
 /draft_*_folder/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+/target/

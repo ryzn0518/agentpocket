@@ -9,7 +9,7 @@
 | T3 Code        | 完整的 Agent 控制平面，统一管理线程、模型、工作区、Git 和多个客户端 | 本地网络、Tailscale 或 T3 Connect |
 | Collie         | 自托管的手机 Web 控制台，支持多个终端复用器和更丰富的远程操作       | 默认 Tailscale，浏览器安装为 PWA  |
 | `herdr-mobile` | Android 原生客户端，通过 SSH 连接每台主机，并在主机部署 helper      | SSH，可配合 LAN、VPN 或 Tailscale |
-| AgentPocket    | 原生手机控制端，支持 Herdr Core 和实验性的 Rex 终端                 | NetBird 内的 HTTP 网关            |
+| AgentPocket    | 原生手机控制端，支持 Herdr Core 和实验性的 Rex 终端                 | NetBird 内的 HTTP Hub             |
 
 ## 功能差异
 
@@ -24,19 +24,19 @@
 | 事件和连接恢复      | 支持 Core 事件通知，断开后回退轮询，后台暂停连接                   | 支持推送和持续连接                           | 支持本地通知和后台连接          | 支持桌面、Web、iOS 和 Android 多端       |
 | 文件和图片          | 支持会话文本文件、图片查看和附件上传，不包含工作区 Git diff 和端口 | 支持文件、Git diff、附件和端口               | 支持文件、上传和端口            | 支持工作区、diff、提交和 Pull Request    |
 | 启动新的 Agent      | 当前不支持                                                         | 支持从手机选择机器、目录和 worktree 启动     | 支持通过 ACP 启动部分 Agent     | 支持线程、Agent、模型和项目管理          |
-| 多主机方式          | 多套网关配置，单次连接一个网关，远程会话由 `hc machine` 提供       | 可通过 Crews 聚合多个 Collie 主机            | 每台主机单独 SSH 连接           | 由 T3 Server、远程环境或 T3 Connect 管理 |
+| 多主机方式          | 多套 Hub 配置，单次连接一个 Hub，远程会话由 `hc machine` 提供      | 可通过 Crews 聚合多个 Collie 主机            | 每台主机单独 SSH 连接           | 由 T3 Server、远程环境或 T3 Connect 管理 |
 | 电脑端依赖          | Herdr Core 加 AgentPocket 后台服务，可用一键安装器管理             | Collie bridge 和一个复用器                   | SSH、Herdr 或 Rex 及对应 helper | T3 Server 及其 Agent 运行时              |
 
 ## Rex 接入方式
 
-| 项目                                                                                  | 电脑端如何接入 Rex                                                                                                                                                          |
-| ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Collie](https://github.com/AltanS/collie/blob/main/docs/rex.md)                      | 用 `COLLIE_MUX=rex` 选择实验性后端，桥接程序通过 Rex CLI 列出会话、读取终端并发送输入。                                                                                     |
-| [herdr-mobile](https://github.com/tuan3w/herdr-mobile/blob/main/docs/ARCHITECTURE.md) | 主机 helper 通过本机 Unix socket 上的 WebSocket 使用 `rex.control.v1`，把会话、窗口、block 映射到工作区、标签页和窗格。                                                     |
-| [T3 Code](https://github.com/pingdotgg/t3code)                                        | 此次查看的版本中未找到专用 Rex 适配器。                                                                                                                                     |
-| AgentPocket                                                                           | 沿用手机到网关的 NetBird 连接，网关通过 [Rex CLI](https://www.superlogical.com/rex/docs/automate/cli) 访问本机服务。Herdr 和 Rex 共享一个网关和配对令牌，手机统一展示会话。 |
+| 项目                                                                                  | 电脑端如何接入 Rex                                                                                                                                                            |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Collie](https://github.com/AltanS/collie/blob/main/docs/rex.md)                      | 用 `COLLIE_MUX=rex` 选择实验性后端，桥接程序通过 Rex CLI 列出会话、读取终端并发送输入。                                                                                       |
+| [herdr-mobile](https://github.com/tuan3w/herdr-mobile/blob/main/docs/ARCHITECTURE.md) | 主机 helper 通过本机 Unix socket 上的 WebSocket 使用 `rex.control.v1`，把会话、窗口、block 映射到工作区、标签页和窗格。                                                       |
+| [T3 Code](https://github.com/pingdotgg/t3code)                                        | 此次查看的版本中未找到专用 Rex 适配器。                                                                                                                                       |
+| AgentPocket                                                                           | 沿用手机到 Hub 的 NetBird 连接，Hub 通过 [Rex CLI](https://www.superlogical.com/rex/docs/automate/cli) 访问本机服务。Herdr 和 Rex 共享一个 Hub 和配对令牌，手机统一展示会话。 |
 
-当前只接入 Rex 的终端 block。已在 Linux 上用 Rex 1.0.1（API 31）和独立测试会话验证会话发现、空屏、中文输入、按键与长历史。程序状态依赖前台程序自行上报，测试使用模拟上报，未验证真实 Claude Code 和 Codex 的全流程。没有可信状态时保留普通终端输入。授权点选、多行粘贴、文件和事件订阅仍待验证。安装步骤见 [Rex IDE 实验支持](host.md#rex-ide-实验支持)。
+当前只接入 Rex 的终端 block。已在 Linux 上用 Rex 1.0.1（API 31）和独立测试会话验证会话发现、空屏、中文输入、按键与长历史。程序状态依赖前台程序自行上报，测试使用模拟上报，未验证真实 Claude Code 和 Codex 的全流程。没有可信状态时保留普通终端输入。授权点选、多行粘贴、文件和事件订阅仍待验证。安装步骤见 [Rex IDE 实验支持](hub.md#rex-ide-实验支持)。
 
 ## 我们主动保持的边界
 
@@ -46,7 +46,7 @@ AgentPocket 当前优先保证以下事情：
 - 不要求手机逐台填写 `hc machine` 远程机器的凭据。
 - 保留完整的 `machine/terminal` 地址，避免只显示本地 pane。
 - 使用原生 iOS 交互和设备 Keychain，保留现有安装和凭据兼容性。
-- 通过 NetBird 私网策略限制网关端口，不增加公网入口或云端账号。
+- 通过 NetBird 私网策略限制 Hub 端口，不增加公网入口或云端账号。
 - 对结果不明确的操作采取人工确认，不在网络异常后自动重发。
 - 文件能力围绕会话输出和附件传递，不把手机端扩展成完整的远程文件管理器。
 
