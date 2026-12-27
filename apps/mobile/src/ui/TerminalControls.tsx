@@ -26,7 +26,6 @@ import type { SessionStatus } from "./sessionStatus.ts";
 import { BoardIcon } from "./BoardIcon.tsx";
 import { CommandSheet } from "./CommandSheet.tsx";
 
-const digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const;
 const extraKeys: [HerdrKey, string][] = [
   ["up", "↑"],
   ["down", "↓"],
@@ -51,7 +50,6 @@ export function TerminalControls({
   editing,
   history = false,
   manualDialog,
-  optionCount,
   menuOpen = false,
   status = {},
   switchSession,
@@ -67,7 +65,6 @@ export function TerminalControls({
   editing: boolean;
   history?: boolean;
   manualDialog: boolean;
-  optionCount?: number;
   menuOpen?: boolean;
   status?: SessionStatus;
   switchSession?: {
@@ -241,7 +238,6 @@ export function TerminalControls({
         : action.working
           ? "先写草稿…"
           : "发送消息…";
-  const numbered = manualDialog && optionCount;
   return (
     <>
       {commandsOpen && !manualDialog && !menuOpen && (
@@ -318,7 +314,6 @@ export function TerminalControls({
         )}
       {expanded ? (
         <ScrollView
-          key={numbered ? "options" : "normal"}
           horizontal
           style={styles.drawer}
           keyboardShouldPersistTaps="always"
@@ -332,18 +327,6 @@ export function TerminalControls({
               !keyReady,
               () => void pressKey("esc", "Esc"),
             )}
-          {supportsInput && numbered
-            ? digits
-                .slice(0, numbered)
-                .map((digit) =>
-                  button(
-                    digit,
-                    `发送数字 ${digit} 到终端`,
-                    !keyReady,
-                    () => void pressKey(digit, digit),
-                  ),
-                )
-            : null}
           {button("换行", "在草稿中换行", !editing || !!sending, newline)}
           {supportsInput &&
             button(
@@ -361,16 +344,14 @@ export function TerminalControls({
               () => setManual(!manual),
             )}
           {supportsInput &&
-            extraKeys
-              .filter(([key]) => !numbered || !/^\d$/.test(key))
-              .map(([key, label]) =>
-                button(
-                  label,
-                  `发送 ${label} 按键`,
-                  !keyReady,
-                  () => void pressKey(key, label),
-                ),
-              )}
+            extraKeys.map(([key, label]) =>
+              button(
+                label,
+                `发送 ${label} 按键`,
+                !keyReady,
+                () => void pressKey(key, label),
+              ),
+            )}
         </ScrollView>
       ) : null}
       <View style={styles.composeRow}>

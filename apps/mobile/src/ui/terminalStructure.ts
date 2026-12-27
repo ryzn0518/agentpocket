@@ -1,5 +1,9 @@
 import type { AnsiSegment } from "../vendor/collie/ansi.ts";
-import { lineText, type StyledLine } from "../vendor/collie/blocks.ts";
+import {
+  lineText,
+  splitLines,
+  type StyledLine,
+} from "../vendor/collie/blocks.ts";
 import { PURE_HORIZONTAL_RULE_GLYPH_CLASS } from "../vendor/collie/rule-glyphs.ts";
 import { displayWidth } from "../vendor/collie/text-width.ts";
 
@@ -19,6 +23,26 @@ function slice(line: StyledLine, start: number, end: number) {
     offset = next;
   }
   return result;
+}
+
+// Only for a row already identified by the terminal parser. Let the phone
+// wrap the text beside its original cursor and number. Keep existing breaks
+// (even those in paths) and the ANSI paint on both sides of the split.
+export function optionColumns(segments: AnsiSegment[]) {
+  const lines = splitLines(segments);
+  const first = lines[0];
+  if (!first) return;
+  const prefix = /^ *[›❯]? *\d\. +/u.exec(lineText(first))?.[0];
+  if (!prefix) return;
+  const body: AnsiSegment[] = [];
+  for (const [i, line] of lines.entries()) {
+    if (i) body.push({ text: "\n", style: {}, muted: false });
+    const text = lineText(line);
+    const inset =
+      !i || text.startsWith(" ".repeat(prefix.length)) ? prefix.length : 0;
+    body.push(...slice(line, inset, text.length));
+  }
+  return { prefix: slice(first, 0, prefix.length), body };
 }
 
 const stroke = `[${PURE_HORIZONTAL_RULE_GLYPH_CLASS}-]`;

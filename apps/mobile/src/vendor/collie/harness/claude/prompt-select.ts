@@ -1159,6 +1159,9 @@ export function detectPromptSelectRegion(lines: StyledLine[]): PromptRegion | nu
     const signature = regionSignature(texts, signatureFrom(firstOpt, framed), fi);
     const coreSignature = coreRegionSignature(texts, questionAt, fi, feedbackLines);
     const model: PromptModel = { question, options, family, feedback, signature, coreSignature, askRegion: askRegionOf(texts, framed, questionAt, fi) };
+    // Expose the exact menu rows only when no editable field was dropped.
+    if (family === "permission" && !feedback && menu.length === options.length)
+        model.optionLines = menu.map(({ index }) => index);
     const binding = bindingOf(texts, framed, questionAt, fi);
     if (binding !== undefined)
         model.bindRegion = binding.region;

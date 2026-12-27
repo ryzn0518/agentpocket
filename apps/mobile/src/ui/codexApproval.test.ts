@@ -340,7 +340,7 @@ it.each([
   "v0156-approval-patch",
   "terminal-input",
 ])(
-  "binds phone shortcuts to the original %s, with no replacement preview",
+  "makes only the actual printed options tappable in %s without changing their text",
   (name) => {
     const { text, dialog } = sample(name);
     const choices = terminalChoices("codex", dialog, text)!;
@@ -359,6 +359,20 @@ it.each([
       true,
       true,
       choices.promptRows,
+      choices.numbers,
+    );
+    const targets = blocks.flatMap((b) =>
+      b.kind === "text" && b.option ? [b] : [],
+    );
+    expect(targets.map((b) => plainScreen(b.segments))).toEqual(
+      choices.numbers.map((o) => o.source.join("\n")),
+    );
+    expect(targets[0]?.band).toBe("prompt");
+    expect(targets.slice(1).every((b) => !b.band)).toBe(true);
+    expect(targets.map((b) => b.option?.digit)).toEqual(
+      Array.from({ length: dialog.middleRows.length + 2 }, (_, i) =>
+        String(i + 1),
+      ),
     );
     const start = blocks.findIndex((b) => b.kind === "text" && b.promptStart);
     expect(start).toBeGreaterThan(0);
@@ -386,6 +400,10 @@ it.each([
         true,
         true,
         choices.promptRows,
+        choices.numbers,
+      );
+      expect(raw.filter((b) => b.kind === "text" && b.option)).toHaveLength(
+        choices.numbers.length,
       );
       for (const [list, hasBg] of [
         [blocks, false],
@@ -399,6 +417,25 @@ it.each([
     }
   },
 );
+
+it("keeps literal commands, duplicate old prompts and changed frames inert", () => {
+  const { screen, dialog } = command("printf '1. Yes, proceed (y)'", true);
+  const original = terminalChoices("codex", dialog, screen)!;
+  const hits = (text: string, active = true) =>
+    terminalBlocks(
+      text,
+      24,
+      true,
+      true,
+      true,
+      active ? original.promptRows : undefined,
+      active ? original.numbers : undefined,
+    ).flatMap((b) => (b.kind === "text" && b.option ? [b.option.digit] : []));
+  expect(hits(screen + "\n" + screen)).toEqual(["1", "2", "3"]);
+  expect(hits(screen, false)).toEqual([]);
+  expect(hits(screen.replace("2. Yes, and", "2. No, and"))).toEqual([]);
+  expect(hits(screen + "\nnew output")).toEqual([]);
+});
 
 it("keeps earlier messages readable without folding or auto-loading content inside a command", () => {
   const { screen, dialog } = command(

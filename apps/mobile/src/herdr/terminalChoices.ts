@@ -86,19 +86,37 @@ export function terminalChoices(
 ) {
   const matched = matchTerminalDialog(agent, dialog, text);
   if (!matched) return null;
-  const { app, parsed, rows, start, allow, deny } = matched;
+  const { app, parsed, rows, start, question, allow, deny } = matched;
   const middle =
     app === "codex" ? parsed.middleRows : parsed.options.slice(1, -1);
   const options = [allow, ...middle, deny];
-  if (options.length > digits.length) return null;
+  const lines = parsed.optionLines;
+  if (
+    !lines ||
+    options.length > digits.length ||
+    lines.length !== options.length ||
+    lines[0]! <= question
+  )
+    return null;
   return {
     allow,
     deny,
-    numbers: options.map(({ label }, i) => ({ digit: digits[i]!, label })),
-    promptRows: start < 0 ? undefined : rows.length - start,
+    numbers: options.map(({ label }, i) => {
+      // Anchor to the bottom of the live frame. Loading earlier history adds
+      // lines above it and must not move a tap onto an older copy of the menu.
+      const line = lines[i]!;
+      let end = lines[i + 1] ?? rows.length - 1;
+      while (end > line + 1 && !rows[end - 1]!.trim()) end--;
+      return {
+        digit: digits[i]!,
+        label,
+        fromEnd: rows.length - line,
+        source: rows.slice(line, end),
+      };
+    }),
+    promptRows: rows.length - (start < 0 ? question : start),
   };
 }
 export type TerminalChoices = NonNullable<ReturnType<typeof terminalChoices>>;
-export type TerminalChoice =
-  | TerminalChoices["numbers"][number]
-  | HerdrDialog["options"][number];
+export type TerminalOption = TerminalChoices["numbers"][number];
+export type TerminalChoice = TerminalOption | HerdrDialog["options"][number];

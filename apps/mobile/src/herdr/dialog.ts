@@ -82,6 +82,7 @@ export function readDialog(agent: string | null, text: string) {
     return null;
   return {
     middleRows: approval?.middleRows ?? [],
+    optionLines: model.optionLines,
     family: model.family,
     question: model.question,
     subject: subject || approvalSubject,

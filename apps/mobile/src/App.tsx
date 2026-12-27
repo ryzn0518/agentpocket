@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from "react";
 import {
   Alert,
@@ -146,28 +145,6 @@ function Button({
         {label}
       </Text>
     </Pressable>
-  );
-}
-
-function PromptArea({
-  permission,
-  children,
-}: {
-  permission: boolean;
-  children: ReactNode;
-}) {
-  const { styles } = useStyles();
-  // The permission row stays fixed. Only the terminal above it scrolls.
-  if (permission) return <View style={styles.terminalActions}>{children}</View>;
-  return (
-    <ScrollView
-      style={styles.inlineInteraction}
-      contentContainerStyle={styles.interactionContent}
-      keyboardShouldPersistTaps="handled"
-      alwaysBounceVertical={false}
-    >
-      {children}
-    </ScrollView>
   );
 }
 
@@ -599,8 +576,10 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     state.inputReady &&
     state.history === null &&
     !state.loadingHistory;
-  const refreshScreen = () =>
-    void controller.sync(new AbortController().signal);
+  const refreshScreen = useCallback(
+    () => void controller.sync(new AbortController().signal),
+    [controller],
+  );
   const send = async (
     text: string,
     terminal: boolean,
@@ -657,57 +636,69 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
   const toggleView = () => {
     setWrapOutput(!wrapOutput);
   };
-  const chooseAnswer = async (option: TerminalChoice) => {
-    const dialog = touchDialog;
-    if (!controlsReady || !dialog || answered?.id === dialog.id) return false;
-    // A request can change under a finger or during a session switch.
-    const current = controller.getSnapshot();
-    if (
-      current.dialog !== dialog ||
-      current.profileId !== profileId ||
-      current.selected?.terminal_id !== selectedID ||
-      current.snapshot?.gateway_id !== state.snapshot?.gateway_id
-    )
-      return false;
-    // A fast Hub may replace the whole prompt between two taps in the
-    // same place. Do not let the second tap authorize the next request.
-    if (dialog.family === "permission") {
-      const now = performance.now();
-      if (now - lastApprovalTap.current < 400) return false;
-      lastApprovalTap.current = now;
-    }
-    Keyboard.dismiss();
-    setOperationError(null);
-    const signal = new AbortController().signal;
-    const sent =
-      "digit" in option
-        ? await controller.pressNumber(dialog, option.digit, signal)
-        : await controller.answer(dialog.id, option.id, signal);
-    if (sent) {
-      setAnswered({ id: dialog.id, label: option.label });
-      refreshScreen();
-    } else
-      setOperationError(
-        controller.getSnapshot().pending
-          ? "操作结果未确认，请先核对终端输出。"
-          : (controller.getSnapshot().error ?? "提示已变化，请重新选择。"),
-      );
-    return sent;
-  };
+  const chooseAnswer = useCallback(
+    async (option: TerminalChoice) => {
+      const dialog = touchDialog;
+      if (!controlsReady || !dialog || answered?.id === dialog.id) return false;
+      // A request can change under a finger or during a session switch.
+      const current = controller.getSnapshot();
+      if (
+        current.dialog !== dialog ||
+        current.profileId !== profileId ||
+        current.selected?.terminal_id !== selectedID ||
+        current.snapshot?.gateway_id !== state.snapshot?.gateway_id
+      )
+        return false;
+      // A fast Hub may replace the whole prompt between two taps in the
+      // same place. Do not let the second tap authorize the next request.
+      if (dialog.family === "permission") {
+        const now = performance.now();
+        if (now - lastApprovalTap.current < 400) return false;
+        lastApprovalTap.current = now;
+      }
+      Keyboard.dismiss();
+      setOperationError(null);
+      const signal = new AbortController().signal;
+      const sent =
+        "digit" in option
+          ? await controller.pressNumber(dialog, option.digit, signal)
+          : await controller.answer(dialog.id, option.id, signal);
+      if (sent) {
+        setAnswered({ id: dialog.id, label: option.label });
+        refreshScreen();
+      } else
+        setOperationError(
+          controller.getSnapshot().pending
+            ? "操作结果未确认，请先核对终端输出。"
+            : (controller.getSnapshot().error ?? "提示已变化，请重新选择。"),
+        );
+      return sent;
+    },
+    [
+      touchDialog,
+      controlsReady,
+      answered,
+      controller,
+      profileId,
+      selectedID,
+      state.snapshot?.gateway_id,
+      refreshScreen,
+    ],
+  );
   const isHistory = state.history !== null;
-  const inlinePrompt =
-    !focused &&
-    !isHistory &&
-    !state.preview &&
-    Boolean(touchMenu || touchDialog);
+  const permissionID =
+    touchDialog?.family === "permission" ? touchDialog.id : undefined;
+  const live = !focused && !isHistory && !state.preview;
+  const inlinePrompt = live && !!(touchMenu || (touchDialog && !permissionID));
   const manualPrompt = touchMenu ? manualMenu : showDialogKeyboard;
   const choices = useMemo(
     () =>
-      !inlinePrompt || touchMenu || selected?.backend === "rex"
+      !live || !permissionID || touchMenu || selected?.backend === "rex"
         ? null
         : terminalChoices(selected?.agent, touchDialog, state.output),
     [
-      inlinePrompt,
+      live,
+      permissionID,
       touchMenu,
       selected?.backend,
       selected?.agent,
@@ -715,6 +706,8 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
       state.output,
     ],
   );
+  const canChoose =
+    controlsReady && !!touchDialog && answered?.id !== touchDialog.id;
   // An older Hub can expose an input prompt without a verified dialog ID.
   // Keep its original text and manual keys, never synthesize an answer.
   const inputKeys = useMemo(
@@ -747,8 +740,6 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     !state.inputReady &&
     !state.busy &&
     !state.pending;
-  const permissionID =
-    touchDialog?.family === "permission" ? touchDialog.id : undefined;
   const supportsHistory = capabilities.includes("terminal-history-v1");
   const prefetch = Boolean(
     selectedID &&
@@ -796,9 +787,6 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
       current.menu !== state.menu
     )
       return false;
-    const option =
-      showDialogKeyboard && choices?.numbers.find((o) => o.digit === key);
-    if (option) return chooseAnswer(option);
     const sent = await controller.keys([key], new AbortController().signal);
     if (sent) refreshScreen();
     return sent;
@@ -1063,8 +1051,8 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 wrap={wrapOutput}
                 permissionID={permissionID}
                 manualInput={inputKeys}
-                showKeys={showDialogKeyboard}
-                promptRows={choices?.promptRows}
+                choices={choices}
+                onOption={canChoose && choices ? chooseAnswer : undefined}
                 conversation={
                   !!selected.agent &&
                   ["codex", "claude", "claude-code"].includes(selected.agent) &&
@@ -1074,11 +1062,8 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 }
                 history={{
                   reading: isHistory,
-                  resumeLabel: permissionID
-                    ? "回到授权"
-                    : touchDialog || touchMenu
-                      ? "回到待处理"
-                      : undefined,
+                  resumeLabel:
+                    touchDialog || touchMenu ? "回到待处理" : undefined,
                   changed: state.historyChanged,
                   loading: state.loadingHistory,
                   error: state.historyError,
@@ -1102,20 +1087,19 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 }
               />
             )}
+            {live && operationError && !state.pending && !state.error && (
+              <Text accessibilityRole="alert" style={styles.error}>
+                {operationError}
+              </Text>
+            )}
             {inlinePrompt ? (
-              <PromptArea
-                key={
-                  permissionID
-                    ? "permission"
-                    : (touchMenu?.id ?? touchDialog?.id)
-                }
-                permission={!!permissionID}
+              <ScrollView
+                key={touchMenu?.id ?? touchDialog?.id}
+                style={styles.inlineInteraction}
+                contentContainerStyle={styles.interactionContent}
+                keyboardShouldPersistTaps="handled"
+                alwaysBounceVertical={false}
               >
-                {operationError && !state.pending && !state.error && (
-                  <Text accessibilityRole="alert" style={styles.error}>
-                    {operationError}
-                  </Text>
-                )}
                 {touchMenu ? (
                   <MenuDock
                     key={touchMenu.id}
@@ -1134,10 +1118,9 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                   />
                 ) : touchDialog ? (
                   <AnswerDock
-                    key={permissionID ? preferenceKey : touchDialog.id}
+                    key={touchDialog.id}
                     dialog={touchDialog}
-                    choices={choices}
-                    disabled={!controlsReady || answered?.id === touchDialog.id}
+                    disabled={!canChoose}
                     busy={state.busy}
                     sent={
                       answered?.id === touchDialog.id ? answered.label : null
@@ -1152,7 +1135,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                     }}
                   />
                 ) : null}
-              </PromptArea>
+              </ScrollView>
             ) : null}
             {!focused &&
             (!inlinePrompt ||
@@ -1212,20 +1195,16 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                     key={preferenceKey}
                     agent={selected}
                     draft={draft}
-                    ready={prefs.ready && controlsReady}
+                    ready={
+                      prefs.ready &&
+                      controlsReady &&
+                      (!permissionID || canChoose)
+                    }
                     editing={prefs.ready}
                     history={isHistory}
-                    optionCount={
-                      showDialogKeyboard && choices
-                        ? choices.numbers.length
-                        : inputKeys
-                          ? 2
-                          : undefined
-                    }
                     manualDialog={
                       !isHistory &&
                       (showDialogKeyboard ||
-                        inputKeys ||
                         (menuOpen && (!touchMenu || manualMenu)))
                     }
                     menuOpen={menuOpen}
@@ -1989,13 +1968,6 @@ const useStyles = themedStyles((colors) =>
       backgroundColor: colors.sessionDock,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.sessionLine,
-    },
-    terminalActions: {
-      flexShrink: 0,
-      paddingHorizontal: 8,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.sessionLine,
-      backgroundColor: colors.sessionDock,
     },
     interactionContent: {
       padding: 8,

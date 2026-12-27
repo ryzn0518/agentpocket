@@ -9,7 +9,20 @@ import {
   terminalBlocks,
   scaledFont,
 } from "./terminalText.ts";
-import { tableColumnWidths } from "./terminalStructure.ts";
+import { optionColumns, tableColumnWidths } from "./terminalStructure.ts";
+
+it("indents wrapped options after their own cursor without trimming the printed scope", () => {
+  const raw =
+    "\x1b[1m ❯ 2. Yes, and always allow \x1b[0m~/assets\n      /sample/from this project\n    keep this indent";
+  const parts = optionColumns(parseAnsi(raw))!;
+  expect(parts.prefix.map((s) => s.text).join("")).toBe(" ❯ 2. ");
+  expect(parts.body.map((s) => s.text).join("")).toBe(
+    "Yes, and always allow ~/assets\n/sample/from this project\n    keep this indent",
+  );
+  expect(parts.prefix[0]?.bold).toBe(true);
+  expect(parts.body[0]?.bold).toBe(true);
+  expect(optionColumns(parseAnsi("  $ git status"))).toBeUndefined();
+});
 
 const terminalParagraphs = (text: string, columns: number | null) =>
   terminalBlocks(text, columns).map((block) => {

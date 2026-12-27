@@ -28,12 +28,16 @@ import {
   type TerminalPalette,
   type TerminalBand,
 } from "../appearance.ts";
-import { tableColumnWidths } from "./terminalStructure.ts";
+import { optionColumns, tableColumnWidths } from "./terminalStructure.ts";
 import { messageText, terminalBlocks, scaledFont } from "./terminalText.ts";
 import { themedStyles } from "./AppTheme.tsx";
 import { BoardIcon } from "./BoardIcon.tsx";
 import { OutputCard } from "./OutputCard.tsx";
 import type { SessionImage } from "../herdr/images.ts";
+import type {
+  TerminalChoices,
+  TerminalOption,
+} from "../herdr/terminalChoices.ts";
 import { ImageReferenceCard } from "./ImageReferenceCard.tsx";
 
 // A block can be a whole paragraph or a single styled row. Keep enough
@@ -77,8 +81,8 @@ export const TerminalOutput = memo(function TerminalOutput({
   conversation = false,
   permissionID,
   manualInput = false,
-  showKeys = false,
-  promptRows,
+  choices,
+  onOption,
   history,
   onFont,
   onImage,
@@ -93,8 +97,8 @@ export const TerminalOutput = memo(function TerminalOutput({
   conversation?: boolean;
   permissionID?: string;
   manualInput?: boolean;
-  showKeys?: boolean;
-  promptRows?: number;
+  choices?: TerminalChoices | null;
+  onOption?(option: TerminalOption): void;
   onFont?(size: number): void;
   onImage?(path: string, image?: SessionImage): void;
   imageLoader?(path: string, signal: AbortSignal): Promise<SessionImage>;
@@ -126,26 +130,16 @@ export const TerminalOutput = memo(function TerminalOutput({
   const viewport = useRef({ height: 0, content: 0, y: 0 });
   const dragging = useRef(false);
   const following = useRef(!reading);
-  const prompt = useRef<{ id: string; y: number } | null>(null);
-  // Keep the whole terminal scrollable. For a prompt taller than the phone,
-  // land on the question and command instead of just the final choices.
+  const live = permissionID && !reading ? choices : null;
+  const promptRows = live?.promptRows;
+  const touch = useRef<{ option: TerminalOption; x: number; y: number } | null>(
+    null,
+  );
+  // A long command can be taller than the phone. Follow the terminal tail
+  // so its actual options are visible, until the reader scrolls up.
   const bottom = useCallback(() => {
-    const target = prompt.current;
-    if (
-      target &&
-      target.id === permissionID &&
-      !reading &&
-      !showKeys &&
-      promptRows &&
-      wrap
-    ) {
-      const { height, content } = viewport.current;
-      const y = Math.max(0, Math.min(target.y - 6, content - height));
-      scroll.current?.scrollTo({ y, animated: false });
-    } else {
-      scroll.current?.scrollToEnd({ animated: false });
-    }
-  }, [permissionID, promptRows, reading, showKeys, wrap]);
+    scroll.current?.scrollToEnd({ animated: false });
+  }, []);
   const lastText = useRef(text);
   const [limit, setLimit] = useState(batchSize);
   const previousFirst = useRef(0);
@@ -170,7 +164,8 @@ export const TerminalOutput = memo(function TerminalOutput({
         Boolean(onImage),
         permission,
         conversation,
-        reading || !wrap ? undefined : promptRows,
+        promptRows,
+        live?.numbers,
       ),
     [
       parsed,
@@ -178,8 +173,7 @@ export const TerminalOutput = memo(function TerminalOutput({
       Boolean(onImage),
       permission,
       conversation,
-      reading,
-      wrap,
+      live,
       promptRows,
     ],
   );
@@ -339,6 +333,73 @@ export const TerminalOutput = memo(function TerminalOutput({
         );
       }
       const { segments, band } = block;
+      if (block.option) {
+        const option = block.option;
+        const selected = band === "prompt";
+        const parts = wrap && optionColumns(segments);
+        return (
+          <Pressable
+            key={`row:${option.digit}`}
+            accessibilityRole="button"
+            accessibilityLabel={option.source.join(" ")}
+            accessibilityState={{ selected, disabled: !onOption }}
+            disabled={!onOption}
+            onTouchStart={({ nativeEvent: e }) => {
+              touch.current =
+                onOption && e.touches.length === 1
+                  ? { option, x: e.pageX, y: e.pageY }
+                  : null;
+            }}
+            onTouchMove={({ nativeEvent: e }) => {
+              const down = touch.current;
+              if (
+                down &&
+                (e.touches.length !== 1 ||
+                  Math.hypot(e.pageX - down.x, e.pageY - down.y) > 10)
+              )
+                touch.current = null;
+            }}
+            onTouchCancel={() => {
+              touch.current = null;
+            }}
+            onLongPress={() => {
+              touch.current = null;
+            }}
+            onPress={({ nativeEvent }) => {
+              // A changed request, drag, pinch or long press is never a tap.
+              // Assistive activation has no touch sequence.
+              const down = touch.current;
+              touch.current = null;
+              if (
+                !nativeEvent.touches ||
+                (down?.option === option &&
+                  !dragging.current &&
+                  !pinch.current.distance)
+              )
+                onOption?.(option);
+            }}
+            style={({ pressed }) => [
+              styles.rows,
+              styles.option,
+              (pressed || (wrap && selected)) && {
+                backgroundColor: palette.bands.prompt,
+              },
+              pressed && styles.pressed,
+            ]}
+          >
+            {parts ? (
+              <View style={styles.columns}>
+                <Text style={base}>{runs(parts.prefix, band)}</Text>
+                <Text style={[base, styles.optionText]}>
+                  {runs(parts.body, band)}
+                </Text>
+              </View>
+            ) : (
+              <Text style={base}>{runs(segments, band)}</Text>
+            )}
+          </Pressable>
+        );
+      }
       const chat = wrap && conversation && !block.literal;
       if (chat && band === "prompt") {
         const message = messageText(segments);
@@ -380,19 +441,9 @@ export const TerminalOutput = memo(function TerminalOutput({
       return (
         <View
           key={block.promptStart ? `prompt:${permissionID}` : i}
-          onLayout={
-            block.promptStart && permissionID
-              ? (event) => {
-                  prompt.current = {
-                    id: permissionID,
-                    y: event.nativeEvent.layout.y,
-                  };
-                  if (following.current) bottom();
-                }
-              : undefined
-          }
           style={[
             styles.rows,
+            block.promptStart && wrap && i > 0 && styles.promptGap,
             prose && styles.reply,
             band && { backgroundColor: palette.bands[band] },
             band === "prompt" && styles.prompt,
@@ -438,14 +489,14 @@ export const TerminalOutput = memo(function TerminalOutput({
     onHold,
     onImage,
     imageLoader,
-    bottom,
     permissionID,
+    onOption,
   ]);
 
   useEffect(() => {
     following.current = !reading;
     if (!reading) bottom();
-  }, [bottom, reading]);
+  }, [bottom, reading, permissionID, wrap]);
   useEffect(() => {
     const followKeyboard = () => {
       if (following.current) bottom();
@@ -533,8 +584,8 @@ export const TerminalOutput = memo(function TerminalOutput({
           )
             return;
           const remaining = contentSize.height - y - layoutMeasurement.height;
-          // Reading a long approval should not hide the shortcuts or change
-          // the viewport. Only pulling beyond the top enters read-only history.
+          // Scroll freely through a long prompt. Only pulling beyond the top
+          // enters read-only history.
           if (permission && !reading && y >= -24) {
             following.current = remaining < 8;
             return;
@@ -658,6 +709,11 @@ const useStyles = themedStyles((colors) =>
     container: { flex: 1 },
     page: { paddingVertical: 6, minWidth: "100%" },
     rows: { paddingHorizontal: 10 },
+    promptGap: { marginTop: 10 },
+    columns: { flexDirection: "row", alignItems: "flex-start" },
+    optionText: { flex: 1 },
+    option: { minHeight: 44, paddingVertical: 8, justifyContent: "center" },
+    pressed: { opacity: 0.65 },
     rule: { flexDirection: "row", alignItems: "center", gap: 7 },
     stroke: { minWidth: 8, height: 1, opacity: 0.55 },
     ruleLabel: { flexShrink: 1 },

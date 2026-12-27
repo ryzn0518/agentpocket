@@ -223,6 +223,7 @@ export function detectApprovalRegion(lines: StyledLine[]): ApprovalRegion | null
         model: {
             question: kind.question,
             options,
+            optionLines: ordered.map(({ row }) => row),
             family: "permission",
             coreSignature: texts[headerRow]!.trim(),
             signature,

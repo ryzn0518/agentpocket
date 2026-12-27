@@ -124,6 +124,8 @@ export interface PromptFeedback {
 export interface PromptModel {
     question: string;
     options: PromptOption[];
+    /** AgentPocket: source line of each printed choice, including rows without a one-shot action. */
+    optionLines?: number[];
     family: PromptFamily;
     /**
      * The card's own caption, when the dialog names itself with a title the family's generic caption

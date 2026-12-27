@@ -1,24 +1,10 @@
-import { useRef } from "react";
-import {
-  type GestureResponderEvent,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Platform, StyleSheet, Text, View } from "react-native";
 import type { HerdrDialog } from "../herdr/contracts.ts";
-import type {
-  TerminalChoices,
-  TerminalChoice,
-} from "../herdr/terminalChoices.ts";
-import { BoardIcon } from "./BoardIcon.tsx";
 import { themedStyles } from "./AppTheme.tsx";
 import { InteractionOption, InteractionPanel } from "./InteractionPanel.tsx";
 
 export function AnswerDock({
   dialog,
-  choices,
   disabled,
   busy,
   sent,
@@ -27,109 +13,15 @@ export function AnswerDock({
   onKeyboard,
 }: {
   dialog: HerdrDialog;
-  choices: TerminalChoices | null;
   disabled: boolean;
   busy: boolean;
   sent: string | null;
-  onChoose(option: TerminalChoice): void;
+  onChoose(option: HerdrDialog["options"][number]): void;
   showKeyboard: boolean;
   onKeyboard(): void;
 }) {
-  const { styles, colors } = useStyles();
-  const touched = useRef<HerdrDialog | null>(null);
-
-  // The terminal already displays the question, command, numbered choices
-  // and warnings. Keep only shortcuts here, including in unwrapped mode.
-  if (dialog.family === "permission") {
-    const locked = disabled || busy || sent !== null;
-    // Keep native responders mounted between consecutive requests. A touch
-    // that began on the previous one must never answer its replacement.
-    // VoiceOver activates a button directly, without a touch sequence.
-    function canSubmit({ nativeEvent }: GestureResponderEvent) {
-      return !locked && (!nativeEvent.touches || touched.current === dialog);
-    }
-    return (
-      <View
-        style={styles.shortcuts}
-        onTouchStart={({ nativeEvent }) => {
-          touched.current =
-            !locked && nativeEvent.touches.length === 1 ? dialog : null;
-        }}
-        onTouchCancel={() => {
-          touched.current = null;
-        }}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={showKeyboard ? "收起终端按键" : "终端按键"}
-          accessibilityState={{ expanded: showKeyboard }}
-          onPress={onKeyboard}
-          style={({ pressed }) => [styles.key, pressed && styles.pressed]}
-        >
-          <BoardIcon
-            name="keyboard"
-            size={22}
-            color={showKeyboard ? colors.sessionAccent : colors.sessionMeta}
-          />
-          {(!choices || showKeyboard) && (
-            <Text style={styles.keyText}>
-              {showKeyboard ? "收起" : "终端按键"}
-            </Text>
-          )}
-        </Pressable>
-        {choices && !showKeyboard && (
-          <>
-            <View style={styles.numbers}>
-              {choices.numbers.map((option) => (
-                <Pressable
-                  key={option.digit}
-                  accessibilityRole="button"
-                  accessibilityLabel={option.digit + "，" + option.label}
-                  accessibilityState={{ disabled: locked }}
-                  disabled={locked}
-                  onPress={(event) => {
-                    if (canSubmit(event)) onChoose(option);
-                  }}
-                  style={({ pressed }) => [
-                    styles.key,
-                    locked && styles.disabled,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={styles.digit}>{option.digit}</Text>
-                </Pressable>
-              ))}
-            </View>
-            {[choices.deny, choices.allow].map((option) => {
-              const yes = option === choices.allow;
-              return (
-                <Pressable
-                  key={yes ? "yes" : "no"}
-                  accessibilityRole="button"
-                  accessibilityLabel={option.label}
-                  accessibilityHint={yes ? "同意当前请求" : "拒绝当前请求"}
-                  accessibilityState={{ disabled: locked }}
-                  disabled={locked}
-                  onPress={(event) => {
-                    if (canSubmit(event)) onChoose(option);
-                  }}
-                  style={({ pressed }) => [
-                    styles.choice,
-                    locked && styles.disabled,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  <Text style={[styles.label, yes && styles.yes]}>
-                    {option.label.split(",", 1)[0]}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </>
-        )}
-      </View>
-    );
-  }
+  const { styles } = useStyles();
+  if (dialog.family === "permission") return null;
   const title = { select: "回答问题", plan: "计划确认", trust: "目录信任" }[
     dialog.family
   ];
@@ -169,38 +61,6 @@ export function AnswerDock({
 }
 const useStyles = themedStyles((colors) =>
   StyleSheet.create({
-    shortcuts: {
-      flexDirection: "row",
-      alignItems: "center",
-      paddingVertical: 3,
-    },
-    key: {
-      minWidth: 44,
-      minHeight: 44,
-      flexDirection: "row",
-      gap: 8,
-      alignItems: "center",
-      justifyContent: "center",
-      paddingHorizontal: 8,
-    },
-    keyText: { color: colors.sessionMeta, fontSize: 15 },
-    numbers: { flex: 1, flexDirection: "row", flexWrap: "wrap" },
-    digit: {
-      color: colors.sessionText,
-      fontSize: 17,
-      fontVariant: ["tabular-nums"],
-    },
-    choice: {
-      minHeight: 44,
-      minWidth: 64,
-      justifyContent: "center",
-      alignItems: "center",
-      paddingHorizontal: 10,
-    },
-    label: { fontSize: 17, color: colors.sessionText },
-    yes: { fontWeight: "600", color: colors.sessionAccent },
-    disabled: { opacity: 0.42 },
-    pressed: { opacity: 0.48 },
     question: {
       color: colors.sessionText,
       fontSize: 15,

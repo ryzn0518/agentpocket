@@ -80,8 +80,20 @@ it.each([
       false,
       true,
       false,
-      quick.promptRows,
+      phone.promptRows,
+      phone.numbers,
     );
+    const targets = blocks.flatMap((b) =>
+      b.kind === "text" && b.option ? [plainScreen(b.segments)] : [],
+    );
+    expect(targets).toEqual(phone.numbers.map((o) => o.source.join("\n")));
+    expect(targets).toHaveLength(ids.length + 2);
+    if (name === "v21314-core-permission--w60") {
+      expect(targets[1]).toContain("\n");
+      expect(targets[1]).toContain("from this project");
+      expect(targets[2]).toContain("prompts for you");
+    }
+    expect(targets.at(-1)?.trim()).toMatch(/^\d\. No$/);
     const focus = blocks.filter((b) => b.kind === "text" && b.promptStart);
     expect(focus).toHaveLength(1);
     const command = blocks
