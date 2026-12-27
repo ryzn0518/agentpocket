@@ -1,5 +1,7 @@
+import { useRef } from "react";
 import {
   Alert,
+  type GestureResponderEvent,
   Platform,
   Pressable,
   StyleSheet,
@@ -34,6 +36,7 @@ export function AnswerDock({
   onKeyboard(): void;
 }) {
   const { styles, colors } = useStyles();
+  const touched = useRef<HerdrDialog | null>(null);
 
   // The terminal already displays the question, command, numbered choices
   // and warnings. Keep only shortcuts here, including in unwrapped mode.
@@ -43,8 +46,14 @@ export function AnswerDock({
     const rule = rules.length === 1 ? rules[0] : undefined;
     const middle =
       rules.length > 1 ? rules[0]!.id + "–" + rules.at(-1)!.id : rule?.id;
-    function otherChoices() {
-      if (locked) return;
+    // Keep native responders mounted between consecutive requests. A touch
+    // that began on the previous one must never answer its replacement.
+    // VoiceOver activates a button directly, without a touch sequence.
+    function canSubmit({ nativeEvent }: GestureResponderEvent) {
+      return !locked && (!nativeEvent.touches || touched.current === dialog);
+    }
+    function otherChoices(event: GestureResponderEvent) {
+      if (!canSubmit(event)) return;
       if (!rule?.supported) {
         onKeyboard();
         return;
@@ -63,7 +72,16 @@ export function AnswerDock({
       );
     }
     return (
-      <View style={styles.shortcuts}>
+      <View
+        style={styles.shortcuts}
+        onTouchStart={({ nativeEvent }) => {
+          touched.current =
+            !locked && nativeEvent.touches.length === 1 ? dialog : null;
+        }}
+        onTouchCancel={() => {
+          touched.current = null;
+        }}
+      >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={showKeyboard ? "收起终端按键" : "终端按键"}
@@ -112,13 +130,15 @@ export function AnswerDock({
               const yes = option === approval.allow;
               return (
                 <Pressable
-                  key={option.id}
+                  key={yes ? "yes" : "no"}
                   accessibilityRole="button"
                   accessibilityLabel={option.label}
                   accessibilityHint={yes ? "同意当前请求" : "拒绝当前请求"}
                   accessibilityState={{ disabled: locked }}
                   disabled={locked}
-                  onPress={() => onChoose(option.id)}
+                  onPress={(event) => {
+                    if (canSubmit(event)) onChoose(option.id);
+                  }}
                   style={({ pressed }) => [
                     styles.choice,
                     locked && styles.disabled,

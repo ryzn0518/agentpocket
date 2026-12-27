@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import {
   Alert,
@@ -142,6 +143,28 @@ function Button({
         {label}
       </Text>
     </Pressable>
+  );
+}
+
+function PromptArea({
+  permission,
+  children,
+}: {
+  permission: boolean;
+  children: ReactNode;
+}) {
+  const { styles } = useStyles();
+  // The permission row stays fixed. Only the terminal above it scrolls.
+  if (permission) return <View style={styles.terminalActions}>{children}</View>;
+  return (
+    <ScrollView
+      style={styles.inlineInteraction}
+      contentContainerStyle={styles.interactionContent}
+      keyboardShouldPersistTaps="handled"
+      alwaysBounceVertical={false}
+    >
+      {children}
+    </ScrollView>
   );
 }
 
@@ -1084,18 +1107,13 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
               />
             )}
             {inlinePrompt ? (
-              <ScrollView
-                key={touchMenu?.id ?? touchDialog?.id}
-                style={
+              <PromptArea
+                key={
                   permissionID
-                    ? styles.terminalActions
-                    : styles.inlineInteraction
+                    ? "permission"
+                    : (touchMenu?.id ?? touchDialog?.id)
                 }
-                contentContainerStyle={
-                  permissionID ? undefined : styles.interactionContent
-                }
-                keyboardShouldPersistTaps="handled"
-                alwaysBounceVertical={false}
+                permission={!!permissionID}
               >
                 {operationError && !state.pending && !state.error && (
                   <Text accessibilityRole="alert" style={styles.error}>
@@ -1120,7 +1138,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                   />
                 ) : touchDialog ? (
                   <AnswerDock
-                    key={touchDialog.id}
+                    key={permissionID ? preferenceKey : touchDialog.id}
                     dialog={touchDialog}
                     approval={approval}
                     disabled={!controlsReady || answered?.id === touchDialog.id}
@@ -1139,7 +1157,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                     }}
                   />
                 ) : null}
-              </ScrollView>
+              </PromptArea>
             ) : null}
             {!focused &&
             (!inlinePrompt ||
@@ -1978,8 +1996,7 @@ const useStyles = themedStyles((colors) =>
       borderColor: colors.sessionLine,
     },
     terminalActions: {
-      flexGrow: 0,
-      maxHeight: "50%",
+      flexShrink: 0,
       paddingHorizontal: 8,
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: colors.sessionLine,
