@@ -197,6 +197,7 @@ export const TerminalOutput = memo(function TerminalOutput({
         color: palette.foreground,
       },
     ];
+    const optionStyle = [base, { lineHeight: Math.ceil(fontSize * 1.4) }];
     if (!blocks.length)
       return (
         <Text style={[base, styles.rows, { color: palette.muted }]}>
@@ -346,7 +347,10 @@ export const TerminalOutput = memo(function TerminalOutput({
             disabled={!onOption}
             onTouchStart={({ nativeEvent: e }) => {
               touch.current =
-                onOption && e.touches.length === 1
+                onOption &&
+                !dragging.current &&
+                !pinch.current.distance &&
+                e.touches.length === 1
                   ? { option, x: e.pageX, y: e.pageY }
                   : null;
             }}
@@ -389,8 +393,8 @@ export const TerminalOutput = memo(function TerminalOutput({
           >
             {parts ? (
               <View style={styles.columns}>
-                <Text style={base}>{runs(parts.prefix, band)}</Text>
-                <Text style={[base, styles.optionText]}>
+                <Text style={optionStyle}>{runs(parts.prefix, band)}</Text>
+                <Text style={[optionStyle, styles.optionText]}>
                   {runs(parts.body, band)}
                 </Text>
               </View>
@@ -527,6 +531,7 @@ export const TerminalOutput = memo(function TerminalOutput({
         Boolean(onFont) && distance(event) > 0
       }
       onResponderGrant={(event) => {
+        touch.current = null;
         dragging.current = false;
         pinch.current = {
           distance: distance(event),
@@ -557,6 +562,7 @@ export const TerminalOutput = memo(function TerminalOutput({
         scrollEventThrottle={32}
         indicatorStyle={scheme === "dark" ? "white" : "black"}
         onScrollBeginDrag={({ nativeEvent }) => {
+          touch.current = null;
           dragging.current = true;
           viewport.current.y = nativeEvent.contentOffset.y;
         }}
@@ -564,6 +570,7 @@ export const TerminalOutput = memo(function TerminalOutput({
           dragging.current = false;
         }}
         onMomentumScrollBegin={() => {
+          touch.current = null;
           dragging.current = true;
         }}
         onMomentumScrollEnd={() => {

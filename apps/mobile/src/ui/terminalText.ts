@@ -169,6 +169,14 @@ function groupRows(
     }
   }
   if (columns !== null && promptStart >= 0) {
+    // Emphasize the original heading and leave the terminal's own key
+    // help readable below the options. Never restyle a historical prompt.
+    if (liveOptions.size) {
+      const heading = rows[promptStart]!;
+      const footer = rows.at(-1)!;
+      heading.segments = heading.segments.map((s) => ({ ...s, bold: true }));
+      footer.segments = footer.segments.map((s) => ({ ...s, dim: true }));
+    }
     // A terminal-wide ANSI fill behind a prompt becomes a ragged stripe
     // behind each word on iOS. In reading mode only, let the phone paint
     // uniform rows and the selected choice. Keep inline colours and diffs.

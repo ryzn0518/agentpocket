@@ -24,6 +24,21 @@ it("indents wrapped options after their own cursor without trimming the printed 
   expect(optionColumns(parseAnsi("  $ git status"))).toBeUndefined();
 });
 
+it("keeps the final key hint beside its word without changing raw text or inline colours", () => {
+  const raw = parseAnsi("  3. No, do it differently (\x1b[1mesc\x1b[0m)");
+  const before = raw.map((s) => s.text).join("");
+  const parts = optionColumns(raw)!;
+  expect(parts.body.map((s) => s.text).join("")).toBe(
+    "No, do it differently\u00a0(esc)",
+  );
+  expect(parts.body.find((s) => s.text === "esc")?.bold).toBe(true);
+  expect(raw.map((s) => s.text).join("")).toBe(before);
+  const path = optionColumns(parseAnsi("  2. Allow /project (a)/sources"))!;
+  expect(path.body.map((s) => s.text).join("")).toBe(
+    "Allow /project (a)/sources",
+  );
+});
+
 const terminalParagraphs = (text: string, columns: number | null) =>
   terminalBlocks(text, columns).map((block) => {
     if (block.kind !== "text") throw new Error("Expected plain paragraphs");

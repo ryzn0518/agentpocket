@@ -40,7 +40,21 @@ export function optionColumns(segments: AnsiSegment[]) {
     const text = lineText(line);
     const inset =
       !i || text.startsWith(" ".repeat(prefix.length)) ? prefix.length : 0;
-    body.push(...slice(line, inset, text.length));
+    // Keep a trailing key hint with the preceding word in reading mode.
+    // The key itself may be coloured separately by the terminal.
+    const gap =
+      i === lines.length - 1
+        ? / \((?:[a-z]|esc)\)$/i.exec(text)?.index
+        : undefined;
+    if (gap !== undefined && gap > inset) {
+      body.push(
+        ...slice(line, inset, gap),
+        { text: "\u00a0", style: {}, muted: false },
+        ...slice(line, gap + 1, text.length),
+      );
+    } else {
+      body.push(...slice(line, inset, text.length));
+    }
   }
   return { prefix: slice(first, 0, prefix.length), body };
 }
