@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { readDialog } from "./dialog.ts";
+import { plainScreen } from "./screen.ts";
 import { expect, it, vi } from "vitest";
 import { HerdrController } from "./controller.ts";
 import {
@@ -205,11 +208,11 @@ function storage() {
   };
 }
 
-function fixture() {
+function fixture(app = "codex") {
   const agent = {
     pane_id: "w1:p1",
     terminal_id: "terminal-1",
-    agent: "codex",
+    agent: app,
     name: null,
     title: null,
     agent_status: "idle",
@@ -1132,19 +1135,122 @@ it("overlaps the press with one screen request, cancels abandoned gestures, and 
   expect(c.getSnapshot().output).toBe("fresh");
 });
 
-it("does not treat a remembered rule as an immediate answer, including on a legacy gateway", async () => {
-  const { c, state, signal } = await activeSession();
-  const label = "example rule";
-  expect(await c.confirmRule("dialog-a", "2", label, signal)).toBe(false);
-  state.dialog = { ...state.dialog!, rules: [{ id: "2", label }] };
+async function numberedSession(name: string) {
+  const app = name.startsWith("codex") ? "codex" : "claude-code";
+  const { ports, state } = fixture(app);
+  state.screen = readFileSync(
+    new URL("../../../../protocol/fixtures/" + name + ".txt", import.meta.url),
+    "utf8",
+  );
+  const parsed = readDialog(app, state.screen)!;
+  const plain = plainScreen(state.screen)
+    .split("\n")
+    .map((s) => s.trimEnd());
+  state.dialog = {
+    family: "permission",
+    id: "request-a",
+    question: parsed.question,
+    subject:
+      app === "codex"
+        ? parsed.subject!
+        : plain
+            .slice(
+              0,
+              plain.findLastIndex((row) => row.trim() === parsed.question),
+            )
+            .join("\n"),
+    options: [
+      { id: "yes-id", label: parsed.options[0]!.label },
+      { id: "no-id", label: parsed.options.at(-1)!.label },
+    ],
+    ...(parsed.middleRows.length
+      ? {
+          rules: parsed.middleRows.map(({ digit: id, label }) => ({
+            id,
+            label,
+          })),
+        }
+      : {}),
+  };
+  const posts: Record<string, unknown>[] = [];
+  const c = new HerdrController({
+    ...ports,
+    fetch: async (url, init) => {
+      if (init.method === "POST")
+        posts.push({ path: new URL(url).pathname, ...JSON.parse(init.body!) });
+      return ports.fetch(url, init);
+    },
+  });
+  const signal = new AbortController().signal;
+  await c.connect("http://100.80.10.20:8787", "device-token", signal);
   await c.sync(signal);
-  expect(await c.answer("dialog-a", "2", signal)).toBe(false);
-  expect(await c.confirmRule("dialog-a", "2", "other", signal)).toBe(false);
-  expect(await c.confirmRule("stale", "2", label, signal)).toBe(false);
-  expect(state.submissions).toBe(0);
-  expect(await c.confirmRule("dialog-a", "2", label, signal)).toBe(true);
-  expect(await c.confirmRule("dialog-a", "2", label, signal)).toBe(false);
-  expect(state.submissions).toBe(1);
+  return { c, state, signal, posts, dialog: c.getSnapshot().dialog! };
+}
+
+it.each([
+  ["codex--approval-exec", "1", "yes-id"],
+  ["codex--approval-exec", "3", "no-id"],
+  ["codex--v0156-approval-exec-2opt", "2", "no-id"],
+  ["codex--terminal-input", "1", "yes-id"],
+  ["claude--v21314-core-permission--w60", "4", "no-id"],
+] as const)(
+  "binds %s number %s to its actual Hub answer",
+  async (name, digit, id) => {
+    const { c, dialog, posts, signal } = await numberedSession(name);
+    expect(await c.pressNumber(dialog, digit, signal)).toBe(true);
+    expect(posts).toMatchObject([
+      { path: "/api/herdr/answer", dialog_id: dialog.id, option_id: id },
+    ]);
+    expect(posts[0]).not.toHaveProperty("confirmed_rule");
+  },
+);
+
+it.each(["codex--approval-exec", "codex--v0156-approval-patch"])(
+  "submits only the selected visible second row for %s",
+  async (name) => {
+    const { c, dialog, posts, signal } = await numberedSession(name);
+    expect(await c.answer(dialog.id, "2", signal)).toBe(false);
+    expect(await c.pressNumber({ ...dialog }, "2", signal)).toBe(false);
+    expect(await c.pressNumber(dialog, "4", signal)).toBe(false);
+    expect(posts).toHaveLength(0);
+    expect(await c.pressNumber(dialog, "2", signal)).toBe(true);
+    expect(await c.pressNumber(dialog, "2", signal)).toBe(false);
+    expect(posts).toMatchObject([
+      {
+        path: "/api/herdr/answer",
+        option_id: "2",
+        confirmed_rule: dialog.rules![0]!.label,
+      },
+    ]);
+  },
+);
+
+it("never falls back to a raw digit on mismatched or rejected Hub choices", async () => {
+  const { c, state, signal, posts, dialog } = await numberedSession(
+    "codex--approval-exec",
+  );
+  state.dialog = { ...dialog, rules: [{ id: "2", label: "changed label" }] };
+  await c.sync(signal);
+  expect(await c.pressNumber(c.getSnapshot().dialog!, "2", signal)).toBe(false);
+  expect(posts).toHaveLength(0);
+  state.dialog = dialog;
+  state.refuse = true;
+  await c.sync(signal);
+  expect(await c.pressNumber(c.getSnapshot().dialog!, "2", signal)).toBe(false);
+  expect(posts).toMatchObject([{ path: "/api/herdr/answer" }]);
+});
+
+it("sends a terminal-only row as one digit unless the desktop already changed the request", async () => {
+  const { c, state, signal, posts, dialog } = await numberedSession(
+    "claude--v21314-core-permission--w60",
+  );
+  state.dialog = { ...dialog, id: "request-b" };
+  expect(await c.pressNumber(dialog, "2", signal)).toBe(false);
+  expect(posts).toHaveLength(0);
+  const current = c.getSnapshot().dialog!;
+  expect(current.id).toBe("request-b");
+  expect(await c.pressNumber(current, "3", signal)).toBe(true);
+  expect(posts).toMatchObject([{ path: "/api/herdr/keys", keys: ["3"] }]);
 });
 async function openingSession(wrap: (fetch: HerdrFetch) => HerdrFetch) {
   const { ports, state } = fixture();

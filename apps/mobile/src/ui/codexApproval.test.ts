@@ -1,15 +1,10 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { readDialog } from "../herdr/dialog.ts";
-import { terminalChoices } from "./approval.ts";
+import { readDialog, legacyInputPreview } from "../herdr/dialog.ts";
+import { terminalChoices } from "../herdr/terminalChoices.ts";
 import { terminalBlocks } from "./terminalText.ts";
 import { plainScreen } from "../herdr/screen.ts";
-import {
-  codexApproval,
-  inputReview,
-  legacyInputPreview,
-  reviewSummary,
-} from "./codexApproval.ts";
+import { codexApproval, inputReview, reviewSummary } from "./codexApproval.ts";
 
 it("shows a short non-actionable preview without removing the full script or its risk", () => {
   const { text, dialog } = sample("terminal-input");
@@ -231,10 +226,10 @@ it("leaves other agents, ambiguous options and stale approvals intact", () => {
 
 it("shows the original second choice but requires gateway support for confirmation", () => {
   const { text, dialog } = sample("approval-exec");
-  const [rule] = dialog.ruleRows;
+  const [rule] = dialog.middleRows;
   const old = codexApproval("codex", dialog, text)!;
   expect(old.rules).toMatchObject([{ id: "2", supported: false }]);
-  const rules = [{ id: rule!.id, label: rule!.label }];
+  const rules = [{ id: rule!.digit, label: rule!.label }];
   const next = codexApproval("codex", { ...dialog, rules }, text)!;
   expect(next.rules[0]).toMatchObject({ id: "2", supported: true });
   expect(next.rules[0]?.scope).toContain("touch /tmp/");
@@ -265,8 +260,14 @@ it("keeps separate two-choice, file and unrecognized rule cases", () => {
   expect(file.before).toContain("print");
   expect(file.tools).toBeUndefined();
   expect(
-    codexApproval("codex", { ...dialog, rules: dialog.ruleRows }, text)
-      ?.rules[0],
+    codexApproval(
+      "codex",
+      {
+        ...dialog,
+        rules: dialog.middleRows.map(({ digit: id, label }) => ({ id, label })),
+      },
+      text,
+    )?.rules[0],
   ).toMatchObject({
     supported: true,
     id: "2",
@@ -274,11 +275,15 @@ it("keeps separate two-choice, file and unrecognized rule cases", () => {
   });
   const unknown = text.replace("for these files", "for every project");
   const parsed = readDialog("codex", unknown)!;
-  expect(parsed.ruleRows[0]?.keys).toBeNull();
-  expect(
-    codexApproval("codex", { ...dialog, rules: parsed.ruleRows }, unknown)
-      ?.rules[0]?.supported,
-  ).toBe(false);
+  expect(parsed.middleRows[0]?.label).toContain("for every project");
+  const changed = {
+    ...dialog,
+    subject: parsed.subject,
+    rules: parsed.middleRows.map(({ digit: id, label }) => ({ id, label })),
+  };
+  expect(codexApproval("codex", changed, unknown)?.rules[0]?.supported).toBe(
+    false,
+  );
 });
 
 function command(text: string, remember = false) {
@@ -324,7 +329,7 @@ function command(text: string, remember = false) {
       label,
       id: i === 0 ? "permit" : "decline",
     })),
-    rules: parsed.ruleRows.map(({ id, label }) => ({ id, label })),
+    rules: parsed.middleRows.map(({ digit: id, label }) => ({ id, label })),
   };
   return { dialog, screen, previous };
 }
@@ -402,7 +407,7 @@ it("keeps earlier messages readable without folding or auto-loading content insi
   );
   const choices = terminalChoices("codex", dialog, screen)!;
   expect([choices.allow.id, choices.deny.id]).toEqual(["permit", "decline"]);
-  expect(choices.rules).toMatchObject([{ id: "2", supported: true }]);
+  expect(choices.numbers.map((o) => o.digit)).toEqual(["1", "2", "3"]);
   const blocks = terminalBlocks(
     screen,
     32,

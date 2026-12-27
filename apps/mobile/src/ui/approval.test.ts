@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { plainScreen } from "../herdr/screen.ts";
-import { quickApproval, terminalChoices } from "./approval.ts";
+import { quickApproval } from "./approval.ts";
+import { terminalChoices } from "../herdr/terminalChoices.ts";
 import { reviewSummary } from "./codexApproval.ts";
 import { terminalBlocks } from "./terminalText.ts";
 
@@ -46,8 +47,8 @@ it.each([
     const { text, dialog } = fixture(name);
     const phone = terminalChoices(agent, dialog, text)!;
     expect([phone.allow, phone.deny]).toEqual(dialog.options);
-    expect(phone.rules.map((r) => r.id)).toEqual(ids);
-    expect(phone.rules.every((r) => !r.supported)).toBe(true);
+    expect(phone.numbers.slice(1, -1).map((o) => o.digit)).toEqual(ids);
+    expect(phone).not.toHaveProperty("rules");
     expect(phone).not.toHaveProperty("review");
     expect(terminalChoices(agent, dialog, text + "\nDone")).toBeNull();
     const quick = quickApproval(agent, dialog, text)!;

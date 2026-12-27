@@ -1,9 +1,7 @@
 import type { HerdrDialog } from "../herdr/contracts.ts";
-import { readDialog } from "../herdr/dialog.ts";
-import { agentForApp } from "../herdr/presentation.ts";
+import { matchTerminalDialog } from "../herdr/terminalChoices.ts";
 import { plainScreen } from "../herdr/screen.ts";
 import { terminalInput, type TerminalInput } from "../herdr/terminalInput.ts";
-import { inputQuestion } from "../vendor/collie/harness/codex/approval.ts";
 
 // A display-only projection of an already matched prompt. Never use the
 // display strings to decide which option, command or prefix to send.
@@ -131,43 +129,15 @@ function previousOutput(rows: string[]) {
   return { before, tools };
 }
 
-// Match shortcuts against the current screen without shortening its text.
-// The gateway, never the UI, owns the keystrokes.
-export function codexChoices(
+// Desktop-only command preview for a verified Codex request.
+export function codexApproval(
   agent: string | null | undefined,
   dialog: HerdrDialog | null,
   text: string,
 ) {
-  if (
-    !agent ||
-    agentForApp(agent) !== "codex" ||
-    dialog?.family !== "permission" ||
-    !dialog.id ||
-    dialog.options.length !== 2
-  )
-    return null;
-  const parsed = readDialog("codex", text);
-  if (
-    parsed?.family !== "permission" ||
-    parsed.question !== dialog.question ||
-    parsed.subject !== dialog.subject ||
-    !parsed.subject
-  )
-    return null;
-  const [allow, deny] = dialog.options;
-  if (
-    !allow ||
-    !deny ||
-    !allow.id ||
-    !deny.id ||
-    allow.id === deny.id ||
-    allow.label !== "Yes, proceed" ||
-    deny.label !== "No, and tell Codex what to do differently" ||
-    dialog.options.some(
-      (o, i) => o.description || o.label !== parsed.options[i]?.label,
-    )
-  )
-    return null;
+  const match = matchTerminalDialog(agent, dialog, text);
+  if (match?.app !== "codex" || !dialog) return null;
+  const { parsed, allow, deny, start, rows } = match;
   const edit =
     dialog.question === "Would you like to make the following edits?";
   const input = terminalInput(dialog.question, dialog.subject);
@@ -179,16 +149,22 @@ export function codexChoices(
     return null;
   const marker = input ? null : actionMarker(dialog.subject, edit);
   if (!input && !marker) return null;
-  if (input && (dialog.rules?.length || parsed.ruleRows.length)) return null;
-  const rows = text.split("\n");
-  while (rows.length && !plainScreen(rows.at(-1)!).trim()) rows.pop();
-  const start = rows.length - parsed.signature.split("\n").length;
-  if (start < 0 || plainScreen(rows[start]!).trim() !== dialog.question)
-    return null;
-  const rules = parsed.ruleRows.map(({ id, label, keys, prefix }) => {
+  if (input && (dialog.rules?.length || parsed.middleRows.length)) return null;
+  const rules = parsed.middleRows.map(({ digit: id, label, shortcut }) => {
+    const prefix =
+      !edit &&
+      shortcut === "p" &&
+      /^Yes, and don['’]t ask again for commands that start with `([^`\r\n]+)`$/
+        .exec(label)?.[1]
+        ?.trim();
+    const files =
+      edit &&
+      shortcut === "a" &&
+      parsed.middleRows.length === 1 &&
+      /^Yes, and don['’]t ask again for these files$/.test(label);
     const matches = dialog.rules?.filter((rule) => rule.id === id);
     const supported =
-      !!keys &&
+      !!(prefix || files) &&
       id !== allow.id &&
       id !== deny.id &&
       matches?.length === 1 &&
@@ -199,68 +175,22 @@ export function codexChoices(
       supported,
       scope: prefix
         ? `今后以以下内容开头的命令将不再询问：\n${prefix}`
-        : edit && keys
+        : files
           ? "今后对这些文件的修改将不再询问。"
           : label,
     };
   });
-  return {
-    rules,
-    input,
-    marker,
-    edit,
-    rows,
-    start,
-    promptRows: rows.length - start,
-    allow,
-    deny,
-  };
-}
-
-// The Mac workspace has a separate command preview. Mobile mirrors the
-// original terminal and only needs the verified choices above.
-export function codexApproval(
-  agent: string | null | undefined,
-  dialog: HerdrDialog | null,
-  text: string,
-) {
-  const match = codexChoices(agent, dialog, text);
-  if (!match || !dialog) return null;
-  const { input, marker, edit, rows, start, ...choices } = match;
   const review = input
     ? inputReview(input)
     : marker && actionReview(dialog.subject, edit, marker);
   if (!review) return null;
   return {
-    ...choices,
+    rules,
+    allow,
+    deny,
     input,
-    review: { ...review, ...previousOutput(rows.slice(0, start)) },
+    promptRows: rows.length - start,
+    review: { ...review, ...previousOutput(text.split("\n").slice(0, start)) },
     title: review.title,
   };
-}
-
-// A legacy gateway has no dialog ID for terminal input. A local parse can
-// reveal the manual keyboard but must never create actionable answers.
-export function legacyInputPreview(
-  agent: string | null | undefined,
-  text: string,
-) {
-  if (agent !== "codex" || !text.includes("Input:")) return null;
-  if (text.includes(inputQuestion)) {
-    const parsed = readDialog(agent, text);
-    if (parsed) return terminalInput(parsed.question, parsed.subject);
-  }
-  // A tall prompt may push its heading above the captured viewport.
-  // Keep the exact warning and footer as anchors for a read-only preview.
-  const plain = plainScreen(text).trimEnd();
-  const footer =
-    /\n[ \t]*(?:›[ \t]*)?1\. Yes, proceed \(y\)[ \t]*\n[ \t]*(?:›[ \t]*)?2\. No, and tell Codex what to do differently \(esc\)[ \t]*\n(?:[ \t]*\n){0,2}[ \t]*Press enter to confirm or esc to cancel$/u.exec(
-      plain,
-    );
-  if (!footer) return null;
-  const body = plain.slice(0, footer.index);
-  const start = body.lastIndexOf("Reason: Send input to an existing terminal.");
-  if (start < 0) return null;
-  const preview = terminalInput(inputQuestion, body.slice(start).trimEnd());
-  return preview?.standardWarning ? preview : null;
 }

@@ -82,7 +82,7 @@ You can also paste the full text code from `pair` or [enter the Hub address and 
 
 - **Work through pending sessions.** Tap **去处理** on the dashboard, then swipe left or right on the pending-session bar. Tap the session title to search or switch to any other terminal.
 - **Read and reply.** A cached preview is read-only until the live screen arrives. Scroll back up to 1,000 lines, review diffs and images, and keep a separate draft for each session.
-- **Answer Codex and Claude Code in place.** Read the original terminal prompt and tap **Yes** at the bottom right to approve this request or **No** to decline. Use the numbered shortcut for other choices. If the prompt can't be verified, use the terminal keys.
+- **Answer Codex and Claude Code in place.** Tap **Yes** at the bottom right to approve once or **No** to decline. Each number selects the matching terminal option immediately. Check its wording first, since some choices also apply to future requests. If shortcuts are unavailable, use the terminal keys.
 - **Reach other machines.** Terminals connected through Herdr’s `hc machine` appear automatically. For independent Hub hosts, save a connection profile for each and switch as needed.
 
 | Terminal source                                                       | Mobile controls                                                                                                                                                       |

@@ -73,8 +73,11 @@ import {
   sameNameTerminals,
   titleOf,
 } from "./herdr/presentation.ts";
-import { legacyInputPreview } from "./ui/codexApproval.ts";
-import { terminalChoices } from "./ui/approval.ts";
+import { legacyInputPreview } from "./herdr/dialog.ts";
+import {
+  terminalChoices,
+  type TerminalChoice,
+} from "./herdr/terminalChoices.ts";
 import { AnswerDock } from "./ui/AnswerDock.tsx";
 import { TerminalControls } from "./ui/TerminalControls.tsx";
 import { SessionHeader, SessionPlaceholder } from "./ui/SessionHeader.tsx";
@@ -654,10 +657,10 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
   const toggleView = () => {
     setWrapOutput(!wrapOutput);
   };
-  const chooseAnswer = async (optionID: string, confirmedRule?: string) => {
+  const chooseAnswer = async (option: TerminalChoice) => {
     const dialog = touchDialog;
-    if (!controlsReady || !dialog || answered?.id === dialog.id) return;
-    // A native confirmation may stay open across a refresh or a session change.
+    if (!controlsReady || !dialog || answered?.id === dialog.id) return false;
+    // A request can change under a finger or during a session switch.
     const current = controller.getSnapshot();
     if (
       current.dialog !== dialog ||
@@ -665,41 +668,31 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
       current.selected?.terminal_id !== selectedID ||
       current.snapshot?.gateway_id !== state.snapshot?.gateway_id
     )
-      return;
+      return false;
     // A fast Hub may replace the whole prompt between two taps in the
     // same place. Do not let the second tap authorize the next request.
-    if (dialog.family === "permission" && confirmedRule === undefined) {
+    if (dialog.family === "permission") {
       const now = performance.now();
-      if (now - lastApprovalTap.current < 400) return;
+      if (now - lastApprovalTap.current < 400) return false;
       lastApprovalTap.current = now;
     }
     Keyboard.dismiss();
     setOperationError(null);
     const signal = new AbortController().signal;
     const sent =
-      confirmedRule === undefined
-        ? await controller.answer(dialog.id, optionID, signal)
-        : await controller.confirmRule(
-            dialog.id,
-            optionID,
-            confirmedRule,
-            signal,
-          );
-    if (sent)
-      setAnswered({
-        id: dialog.id,
-        label:
-          confirmedRule ??
-          dialog.options.find((o) => o.id === optionID)?.label ??
-          "",
-      });
-    if (sent) refreshScreen();
-    else
+      "digit" in option
+        ? await controller.pressNumber(dialog, option.digit, signal)
+        : await controller.answer(dialog.id, option.id, signal);
+    if (sent) {
+      setAnswered({ id: dialog.id, label: option.label });
+      refreshScreen();
+    } else
       setOperationError(
         controller.getSnapshot().pending
           ? "操作结果未确认，请先核对终端输出。"
           : (controller.getSnapshot().error ?? "提示已变化，请重新选择。"),
       );
+    return sent;
   };
   const isHistory = state.history !== null;
   const inlinePrompt =
@@ -708,7 +701,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     !state.preview &&
     Boolean(touchMenu || touchDialog);
   const manualPrompt = touchMenu ? manualMenu : showDialogKeyboard;
-  const approval = useMemo(
+  const choices = useMemo(
     () =>
       !inlinePrompt || touchMenu || selected?.backend === "rex"
         ? null
@@ -803,6 +796,9 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
       current.menu !== state.menu
     )
       return false;
+    const option =
+      showDialogKeyboard && choices?.numbers.find((o) => o.digit === key);
+    if (option) return chooseAnswer(option);
     const sent = await controller.keys([key], new AbortController().signal);
     if (sent) refreshScreen();
     return sent;
@@ -1068,12 +1064,12 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                 permissionID={permissionID}
                 manualInput={inputKeys}
                 showKeys={showDialogKeyboard}
-                promptRows={approval?.promptRows}
+                promptRows={choices?.promptRows}
                 conversation={
                   !!selected.agent &&
                   ["codex", "claude", "claude-code"].includes(selected.agent) &&
                   !menuOpen &&
-                  (!touchDialog || !!approval?.promptRows) &&
+                  (!touchDialog || !!choices?.promptRows) &&
                   !inputKeys
                 }
                 history={{
@@ -1140,14 +1136,13 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                   <AnswerDock
                     key={permissionID ? preferenceKey : touchDialog.id}
                     dialog={touchDialog}
-                    approval={approval}
+                    choices={choices}
                     disabled={!controlsReady || answered?.id === touchDialog.id}
                     busy={state.busy}
                     sent={
                       answered?.id === touchDialog.id ? answered.label : null
                     }
                     onChoose={(option) => void chooseAnswer(option)}
-                    onConfirmRule={(id, label) => void chooseAnswer(id, label)}
                     showKeyboard={showDialogKeyboard}
                     onKeyboard={() => {
                       Keyboard.dismiss();
@@ -1221,8 +1216,8 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                     editing={prefs.ready}
                     history={isHistory}
                     optionCount={
-                      showDialogKeyboard && approval
-                        ? approval.rules.length + 2
+                      showDialogKeyboard && choices
+                        ? choices.numbers.length
                         : inputKeys
                           ? 2
                           : undefined

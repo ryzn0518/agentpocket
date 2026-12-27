@@ -1,6 +1,5 @@
 import { useRef } from "react";
 import {
-  Alert,
   type GestureResponderEvent,
   Platform,
   Pressable,
@@ -9,29 +8,30 @@ import {
   View,
 } from "react-native";
 import type { HerdrDialog } from "../herdr/contracts.ts";
-import type { TerminalChoices } from "./approval.ts";
+import type {
+  TerminalChoices,
+  TerminalChoice,
+} from "../herdr/terminalChoices.ts";
 import { BoardIcon } from "./BoardIcon.tsx";
 import { themedStyles } from "./AppTheme.tsx";
 import { InteractionOption, InteractionPanel } from "./InteractionPanel.tsx";
 
 export function AnswerDock({
   dialog,
-  approval,
+  choices,
   disabled,
   busy,
   sent,
   onChoose,
-  onConfirmRule,
   showKeyboard,
   onKeyboard,
 }: {
   dialog: HerdrDialog;
-  approval: TerminalChoices | null;
+  choices: TerminalChoices | null;
   disabled: boolean;
   busy: boolean;
   sent: string | null;
-  onChoose(optionID: string): void;
-  onConfirmRule(optionID: string, label: string): void;
+  onChoose(option: TerminalChoice): void;
   showKeyboard: boolean;
   onKeyboard(): void;
 }) {
@@ -42,34 +42,11 @@ export function AnswerDock({
   // and warnings. Keep only shortcuts here, including in unwrapped mode.
   if (dialog.family === "permission") {
     const locked = disabled || busy || sent !== null;
-    const rules = approval?.rules ?? [];
-    const rule = rules.length === 1 ? rules[0] : undefined;
-    const middle =
-      rules.length > 1 ? rules[0]!.id + "–" + rules.at(-1)!.id : rule?.id;
     // Keep native responders mounted between consecutive requests. A touch
     // that began on the previous one must never answer its replacement.
     // VoiceOver activates a button directly, without a touch sequence.
     function canSubmit({ nativeEvent }: GestureResponderEvent) {
       return !locked && (!nativeEvent.touches || touched.current === dialog);
-    }
-    function otherChoices(event: GestureResponderEvent) {
-      if (!canSubmit(event)) return;
-      if (!rule?.supported) {
-        onKeyboard();
-        return;
-      }
-      Alert.alert(
-        "允许并记住这条规则？",
-        rule.scope + "\n\n" + dialog.subject,
-        [
-          { text: "取消", style: "cancel" },
-          {
-            text: "确认并允许",
-            onPress: () => onConfirmRule(rule.id, rule.label),
-          },
-        ],
-        { cancelable: true },
-      );
     }
     return (
       <View
@@ -94,40 +71,37 @@ export function AnswerDock({
             size={22}
             color={showKeyboard ? colors.sessionAccent : colors.sessionMeta}
           />
-          {(!approval || showKeyboard) && (
+          {(!choices || showKeyboard) && (
             <Text style={styles.keyText}>
               {showKeyboard ? "收起" : "终端按键"}
             </Text>
           )}
         </Pressable>
-        {approval && !showKeyboard && (
+        {choices && !showKeyboard && (
           <>
-            {!!middle && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={
-                  rule?.supported
-                    ? rule.id + "，" + rule.label
-                    : "在终端选择 " + middle
-                }
-                accessibilityHint={
-                  rule?.supported ? "确认授权范围后才会提交" : "只打开数字键"
-                }
-                accessibilityState={{ disabled: locked }}
-                disabled={locked}
-                onPress={otherChoices}
-                style={({ pressed }) => [
-                  styles.key,
-                  locked && styles.disabled,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.keyText}>{middle}…</Text>
-              </Pressable>
-            )}
-            <View style={styles.space} />
-            {[approval.deny, approval.allow].map((option) => {
-              const yes = option === approval.allow;
+            <View style={styles.numbers}>
+              {choices.numbers.map((option) => (
+                <Pressable
+                  key={option.digit}
+                  accessibilityRole="button"
+                  accessibilityLabel={option.digit + "，" + option.label}
+                  accessibilityState={{ disabled: locked }}
+                  disabled={locked}
+                  onPress={(event) => {
+                    if (canSubmit(event)) onChoose(option);
+                  }}
+                  style={({ pressed }) => [
+                    styles.key,
+                    locked && styles.disabled,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.digit}>{option.digit}</Text>
+                </Pressable>
+              ))}
+            </View>
+            {[choices.deny, choices.allow].map((option) => {
+              const yes = option === choices.allow;
               return (
                 <Pressable
                   key={yes ? "yes" : "no"}
@@ -137,7 +111,7 @@ export function AnswerDock({
                   accessibilityState={{ disabled: locked }}
                   disabled={locked}
                   onPress={(event) => {
-                    if (canSubmit(event)) onChoose(option.id);
+                    if (canSubmit(event)) onChoose(option);
                   }}
                   style={({ pressed }) => [
                     styles.choice,
@@ -187,7 +161,7 @@ export function AnswerDock({
           immediate
           selected={sent === item.label}
           disabled={disabled}
-          onPress={() => onChoose(item.id)}
+          onPress={() => onChoose(item)}
         />
       ))}
     </InteractionPanel>
@@ -198,7 +172,6 @@ const useStyles = themedStyles((colors) =>
     shortcuts: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 6,
       paddingVertical: 3,
     },
     key: {
@@ -211,13 +184,18 @@ const useStyles = themedStyles((colors) =>
       paddingHorizontal: 8,
     },
     keyText: { color: colors.sessionMeta, fontSize: 15 },
-    space: { flex: 1 },
+    numbers: { flex: 1, flexDirection: "row", flexWrap: "wrap" },
+    digit: {
+      color: colors.sessionText,
+      fontSize: 17,
+      fontVariant: ["tabular-nums"],
+    },
     choice: {
       minHeight: 44,
-      minWidth: 68,
+      minWidth: 64,
       justifyContent: "center",
       alignItems: "center",
-      paddingHorizontal: 12,
+      paddingHorizontal: 10,
     },
     label: { fontSize: 17, color: colors.sessionText },
     yes: { fontWeight: "600", color: colors.sessionAccent },

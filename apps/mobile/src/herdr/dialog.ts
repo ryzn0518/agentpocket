@@ -1,3 +1,4 @@
+import { plainScreen } from "./screen.ts";
 import { parseAnsi } from "../vendor/collie/ansi.ts";
 import { splitLines } from "../vendor/collie/blocks.ts";
 import { detectPromptSelectRegion } from "../vendor/collie/harness/claude/prompt-select.ts";
@@ -79,37 +80,38 @@ export function readDialog(agent: string | null, text: string) {
     !terminalInput(model.question, approvalSubject)
   )
     return null;
-  // Keep rule actions separate from immediate options. Old clients must
-  // never turn a longer-lived permission into an ordinary one-tap answer.
-  const ruleRows = (approval?.middleRows ?? []).map(
-    ({ digit, label, shortcut }) => {
-      const prefix =
-        /^Yes, and don['’]t ask again for commands that start with `([^`\r\n]+)`$/.exec(
-          label,
-        )?.[1];
-      const command =
-        model.question === "Would you like to run the following command?" &&
-        shortcut === "p" &&
-        prefix?.trim();
-      const patch =
-        model.question === "Would you like to make the following edits?" &&
-        shortcut === "a" &&
-        approval?.middleRows.length === 1 &&
-        /^Yes, and don['’]t ask again for these files$/.test(label);
-      return {
-        id: digit,
-        label,
-        prefix: command || null,
-        keys: command ? [digit] : patch ? ["a"] : null,
-      };
-    },
-  );
   return {
-    ruleRows,
+    middleRows: approval?.middleRows ?? [],
     family: model.family,
     question: model.question,
     subject: subject || approvalSubject,
     signature: model.signature,
     options: options.map((o) => ({ ...o, keys: o.keys as HerdrKey[] })),
   };
+}
+
+// A legacy gateway has no dialog ID for terminal input. A local parse can
+// reveal the manual keyboard but must never create actionable answers.
+export function legacyInputPreview(
+  agent: string | null | undefined,
+  text: string,
+) {
+  if (agent !== "codex" || !text.includes("Input:")) return null;
+  if (text.includes(inputQuestion)) {
+    const parsed = readDialog(agent, text);
+    if (parsed) return terminalInput(parsed.question, parsed.subject);
+  }
+  // A tall prompt may push its heading above the captured viewport.
+  // Keep the exact warning and footer as anchors for a read-only preview.
+  const plain = plainScreen(text).trimEnd();
+  const footer =
+    /\n[ \t]*(?:›[ \t]*)?1\. Yes, proceed \(y\)[ \t]*\n[ \t]*(?:›[ \t]*)?2\. No, and tell Codex what to do differently \(esc\)[ \t]*\n(?:[ \t]*\n){0,2}[ \t]*Press enter to confirm or esc to cancel$/u.exec(
+      plain,
+    );
+  if (!footer) return null;
+  const body = plain.slice(0, footer.index);
+  const start = body.lastIndexOf("Reason: Send input to an existing terminal.");
+  if (start < 0) return null;
+  const preview = terminalInput(inputQuestion, body.slice(start).trimEnd());
+  return preview?.standardWarning ? preview : null;
 }

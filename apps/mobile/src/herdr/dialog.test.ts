@@ -74,7 +74,7 @@ describe("touch dialog adapter, using Collie captures", () => {
   });
 });
 
-it("keeps wrapped rules numbered and does not invent shortcuts for unknown rows", () => {
+it("preserves the printed numbers and shortcuts without interpreting wrapped rows", () => {
   const capture = fixture("codex--approval-exec")
     .replace(/\x1b\[[0-9;]*m/g, "")
     .split("\n")
@@ -88,12 +88,21 @@ it("keeps wrapped rules numbered and does not invent shortcuts for unknown rows"
     );
   const parsed = readDialog("codex", text)!;
   expect(parsed.options.map((o) => o.keys)).toEqual([["1"], ["4"]]);
-  expect(parsed.ruleRows).toMatchObject([
-    { id: "2", keys: ["2"] },
-    { id: "3", keys: null },
+  expect(parsed.middleRows).toMatchObject([
+    {
+      digit: "2",
+      shortcut: "p",
+      label: expect.stringContaining("commands that start"),
+    },
+    {
+      digit: "3",
+      shortcut: "p",
+      label: expect.stringContaining("across all machines"),
+    },
   ]);
+  expect(parsed.middleRows[0]).not.toHaveProperty("keys");
   expect(readDialog("codex", text.replace("4. No", "5. No"))).toBeNull();
   expect(
-    readDialog("codex", text.replaceAll("(p)", "(z)"))?.ruleRows[0]?.keys,
-  ).toBeNull();
+    readDialog("codex", text.replaceAll("(p)", "(z)"))?.middleRows[0]?.shortcut,
+  ).toBe("z");
 });

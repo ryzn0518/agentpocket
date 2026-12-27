@@ -1,5 +1,6 @@
 import { screenStream, type Screen } from "./screenStream.ts";
 import { sessionCapabilities } from "./presentation.ts";
+import { terminalChoices, type TerminalDigit } from "./terminalChoices.ts";
 import * as Schema from "effect/Schema";
 import { delay } from "./delay.ts";
 import {
@@ -1040,24 +1041,46 @@ export class HerdrController {
       return false;
     return this.perform({ kind: "answer", dialogID, optionID }, signal);
   }
-  async confirmRule(
-    dialogID: string,
-    optionID: string,
-    label: string,
+  async pressNumber(
+    dialog: HerdrDialog,
+    digit: TerminalDigit,
     signal: AbortSignal,
   ) {
-    const { dialog } = this.state;
+    const { selected, output } = this.state;
     if (
-      dialog?.id !== dialogID ||
-      dialog.family !== "permission" ||
-      dialog.options.some((o) => o.id === optionID) ||
-      !dialog.rules?.some((r) => r.id === optionID && r.label === label)
+      dialog !== this.state.dialog ||
+      selected?.backend === "rex" ||
+      !sessionCapabilities(this.state).includes("touch-dialog-v1")
     )
       return false;
-    return this.perform(
-      { kind: "answer", dialogID, optionID, confirmedRule: label },
-      signal,
-    );
+    const choices = terminalChoices(selected?.agent, dialog, output);
+    const row = choices?.numbers.find((o) => o.digit === digit);
+    if (!choices || !row) return false;
+    if (row === choices.numbers[0])
+      return this.answer(dialog.id, choices.allow.id, signal);
+    if (row === choices.numbers.at(-1))
+      return this.answer(dialog.id, choices.deny.id, signal);
+    // Existing Hubs bind some numbered rows to their exact printed label.
+    // Only an explicit tap on that row may echo it. Never retry as raw keys.
+    if (dialog.rules?.length) {
+      const matches = dialog.rules.filter((r) => r.id === digit);
+      if (
+        matches.length !== 1 ||
+        matches[0]?.label !== row.label ||
+        dialog.options.some((o) => o.id === digit)
+      )
+        return false;
+      return this.perform(
+        {
+          kind: "answer",
+          dialogID: dialog.id,
+          optionID: digit,
+          confirmedRule: row.label,
+        },
+        signal,
+      );
+    }
+    return this.perform({ kind: "keys", keys: [digit], dialog }, signal);
   }
   async menuAction(
     menuID: string,
@@ -1168,7 +1191,7 @@ export class HerdrController {
     action:
       | { kind: "prompt"; text: string; attachments: readonly string[] }
       | { kind: "input"; text: string }
-      | { kind: "keys"; keys: readonly HerdrKey[] }
+      | { kind: "keys"; keys: readonly HerdrKey[]; dialog?: HerdrDialog }
       | {
           kind: "answer";
           dialogID: string;
@@ -1227,11 +1250,24 @@ export class HerdrController {
     this.cancelPreparation();
     this.update({ busy: true, inputReady: false, error: null });
     try {
+      const client = new HerdrClient(connection, this.ports.fetch);
+      // A terminal-only row has no Hub answer ID. Re-read that pane before
+      // sending a digit, even when the desktop changed it between frames.
+      if (action.kind === "keys" && action.dialog) {
+        const live = await client.output(selected, signal);
+        if (generation !== this.generation || signal.aborted) return false;
+        if (
+          !sameDialog(action.dialog, live.dialog ?? null) ||
+          live.text !== this.state.output
+        ) {
+          this.publish(selected, live);
+          return false;
+        }
+      }
       const requestID = this.ports.newID();
       await this.ports.data.write(pendingKey(profileId), requestID);
       if (generation !== this.generation || signal.aborted) return false;
       this.update({ pending: true });
-      const client = new HerdrClient(connection, this.ports.fetch);
       const target = {
         gateway_id: snapshot.gateway_id,
         request_id: requestID,
